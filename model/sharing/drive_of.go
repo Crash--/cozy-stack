@@ -1,11 +1,13 @@
 package sharing
 
 import (
+	"os"
 	"strings"
 
 	"github.com/cozy/cozy-stack/model/driveevents"
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/vfs"
+	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/prefixer"
 )
 
@@ -50,7 +52,10 @@ func DriveOf(inst *instance.Instance, doc *vfs.FileDoc) string {
 // by sharing id: read once, they name the drive of many files.
 type DriveRoots map[string]string
 
-// DriveRootsOf reads the roots of the shared drives the instance owns.
+// DriveRootsOf reads the roots of the shared drives the instance owns. A
+// drive without a root, or whose root folder is gone, holds no file; any other
+// error is returned, since a caller that removes what is outside the drives
+// must not take a drive it could not read for none.
 func DriveRootsOf(inst *instance.Instance) (DriveRoots, error) {
 	drives, err := ListDrives(inst)
 	if err != nil {
@@ -66,28 +71,40 @@ func DriveRootsOf(inst *instance.Instance) (DriveRoots, error) {
 		if err != nil {
 			continue
 		}
-		if root, err := fs.DirByID(rootID); err == nil {
-			roots[s.SID] = root.Fullpath
+		root, err := fs.DirByID(rootID)
+		if err != nil {
+			if os.IsNotExist(err) || couchdb.IsNotFoundError(err) {
+				continue
+			}
+			return nil, err
 		}
+		roots[s.SID] = root.Fullpath
 	}
 	return roots, nil
 }
 
 // Of returns the drive whose root holds the file, or "".
 func (roots DriveRoots) Of(inst *instance.Instance, doc *vfs.FileDoc) string {
+	sid, _ := roots.Holding(inst, doc)
+	return sid
+}
+
+// Holding returns the drive whose root holds the file, or "", and the error
+// of reading the path of the file.
+func (roots DriveRoots) Holding(inst *instance.Instance, doc *vfs.FileDoc) (string, error) {
 	if len(roots) == 0 {
-		return ""
+		return "", nil
 	}
 	fpath, err := doc.Path(vfs.NewCouchdbIndexer(inst))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for sid, root := range roots {
 		if strings.HasPrefix(fpath, root+"/") {
-			return sid
+			return sid, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // WritableDriveOfDir returns the id of the shared drive owned by the instance
