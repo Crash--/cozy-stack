@@ -32,7 +32,9 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 	}
 	current := map[string][]*vfs.FileDoc{}
 	for _, f := range files {
-		if f.Mime != b.Mime {
+		// A copy not taken in yet is the side service's to handle: it is no
+		// second pointer of its source
+		if f.Mime != b.Mime || isUnhandledCopy(f) {
 			continue
 		}
 		out, err := outOfScope(inst, roots, f)

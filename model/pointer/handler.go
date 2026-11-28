@@ -299,16 +299,31 @@ func find(inst *instance.Instance, fileID, externalID string) (*vfs.FileDoc, err
 var externalIDIndex = mango.MakeIndex(consts.Files, "by-external-id", mango.IndexDef{Fields: []string{"metadata.externalId"}})
 
 // FindByExternalID returns the pointer of a document on the instance, or nil.
-// A pointer in the trash counts: it is the same file.
+// A pointer in the trash counts: it is the same file. A copy made in Drive
+// that the service has not taken in yet is not: it keeps the externalId of
+// its source.
 func FindByExternalID(inst *instance.Instance, externalID string) (*vfs.FileDoc, error) {
 	if externalID == "" {
 		return nil, nil
 	}
-	files, err := findPointers(inst, mango.Equal("metadata.externalId", externalID), 2)
-	if err != nil || len(files) == 0 {
+	// shortcut: a source with more than 100 unhandled copies on one instance may be missed; a mango filter on the mark would lift it
+	files, err := findPointers(inst, mango.Equal("metadata.externalId", externalID), 100)
+	if err != nil {
 		return nil, err
 	}
-	return files[0], nil
+	for _, f := range files {
+		if !isUnhandledCopy(f) {
+			return f, nil
+		}
+	}
+	return nil, nil
+}
+
+// isUnhandledCopy tells if the file is a copy of a pointer made in Drive that
+// the service has not taken in yet.
+func isUnhandledCopy(f *vfs.FileDoc) bool {
+	_, ok := f.Metadata[vfs.MetadataExternalCopyOf]
+	return ok
 }
 
 // List returns every pointer of the instance.

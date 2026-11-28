@@ -209,6 +209,26 @@ func TestACopyIsMarkedUntilTheServiceTakesItIn(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, plain.Metadata, vfs.MetadataExternalCopyOf, "only a pointer is marked")
 
+	// The source made again after its copy: the lookup by externalId must not
+	// depend on the order of the ids
+	require.NoError(t, inst.VFS().DestroyFile(source))
+	source, err = Ensure(inst, b, &Item{ExternalID: "doc-source", Name: "Plan.docs-note", Role: "owner", AsOf: asOf}, nil)
+	require.NoError(t, err)
+	found, err := FindByExternalID(inst, "doc-source")
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, source.ID(), found.ID(), "the copy is not the pointer of its source")
+
+	// A sync read after the copy keeps the source and leaves the copy alone
+	time.Sleep(10 * time.Millisecond)
+	sync := Item{Op: OpSync, Instance: inst.Domain, Scope: ScopePersonal, AsOf: time.Now().UTC(), Wanted: []Wanted{{ExternalID: "doc-source", Name: "Plan.docs-note", Role: "owner"}}}
+	_, err = Apply(b, &sync)
+	require.NoError(t, err)
+	_, err = inst.VFS().FileByID(copied.ID())
+	require.NoError(t, err, "the copy is still there")
+	_, err = inst.VFS().FileByID(source.ID())
+	require.NoError(t, err)
+
 	_, err = Apply(b, &Item{Op: OpEnsure, Instance: inst.Domain, ExternalID: "doc-copy", FileID: copied.ID(), Name: "Plan (copy).docs-note", Role: "owner", AsOf: time.Now().UTC()})
 	require.NoError(t, err)
 	taken, err := inst.VFS().FileByID(copied.ID())
