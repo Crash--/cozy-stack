@@ -185,3 +185,37 @@ func TestDescribe(t *testing.T) {
 	// A drive the instance does not have publishes nothing, and is not retried
 	assert.NoError(t, h.Handle(context.Background(), amqp.Delivery{RoutingKey: RoutingKeyDescribe, Body: mustJSON(t, map[string]any{"instance": inst.Domain, "sharing_id": "nope"})}))
 }
+
+// A copy made in Drive keeps the externalId of its source until the service
+// takes it in: it is marked as a copy until then.
+func TestACopyIsMarkedUntilTheServiceTakesItIn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+	config.UseTestFile(t)
+	testutils.NeedCouchdb(t)
+	inst := testutils.NewSetup(t, t.Name()).GetTestInstance()
+	b := &Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs", Folder: "Docs"}
+	asOf := time.Now().UTC().Add(-time.Minute)
+	source, err := Ensure(inst, b, &Item{ExternalID: "doc-source", Name: "Plan.docs-note", Role: "owner", AsOf: asOf}, nil)
+	require.NoError(t, err)
+
+	copied, err := vfs.CreateFileDocCopy(source, "", "Plan (copy).docs-note")
+	require.NoError(t, err)
+	require.NoError(t, inst.VFS().CopyFile(source, copied))
+	assert.Equal(t, "doc-source", copied.Metadata[ExternalIDKey])
+	assert.Equal(t, source.ID(), copied.Metadata[vfs.MetadataExternalCopyOf])
+	plain, err := vfs.CreateFileDocCopy(&vfs.FileDoc{DocName: "a.txt", Metadata: vfs.Metadata{}}, "", "")
+	require.NoError(t, err)
+	assert.NotContains(t, plain.Metadata, vfs.MetadataExternalCopyOf, "only a pointer is marked")
+
+	_, err = Apply(b, &Item{Op: OpEnsure, Instance: inst.Domain, ExternalID: "doc-copy", FileID: copied.ID(), Name: "Plan (copy).docs-note", Role: "owner", AsOf: time.Now().UTC()})
+	require.NoError(t, err)
+	taken, err := inst.VFS().FileByID(copied.ID())
+	require.NoError(t, err)
+	assert.Equal(t, "doc-copy", taken.Metadata[ExternalIDKey])
+	assert.NotContains(t, taken.Metadata, vfs.MetadataExternalCopyOf)
+	src, err := inst.VFS().FileByID(source.ID())
+	require.NoError(t, err)
+	assert.Equal(t, "doc-source", src.Metadata[ExternalIDKey], "the source is not touched")
+}

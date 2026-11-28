@@ -974,9 +974,22 @@ func CreateFileDocCopy(doc *FileDoc, newDirID, copyName string) (*FileDoc, error
 	newdoc.Metadata.RemoveCertifiedMetadata()
 	newdoc.movedTo = nil
 	newdoc.MarkCopyOf(FileRef{ID: doc.ID()})
+	// A copy of a pointer keeps the externalId of its source until the service
+	// that owns the pointers takes it in: the mark tells the consumers of the
+	// file events that a gesture on it is not a gesture on the source.
+	if _, ok := newdoc.Metadata[MetadataExternalID]; ok {
+		newdoc.Metadata[MetadataExternalCopyOf] = doc.ID()
+	}
 
 	return newdoc, nil
 }
+
+// The metadata of a pointer, a file that stands for a document of another
+// app, that the VFS reads.
+const (
+	MetadataExternalID     = "externalId"
+	MetadataExternalCopyOf = "externalCopyOf"
+)
 
 func CheckAvailableDiskSpace(fs VFS, doc *FileDoc) (newsize, maxsize, capsize int64, err error) {
 	newsize = doc.ByteSize

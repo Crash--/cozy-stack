@@ -370,6 +370,8 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	if it.Role == "" {
 		delete(merged, ExternalRoleKey)
 	}
+	// The service took the copy in: it points to its own document now
+	delete(merged, vfs.MetadataExternalCopyOf)
 	// The asOf is written even when nothing else changes: an older command
 	// arriving later must find it
 	patch.Metadata = &merged
