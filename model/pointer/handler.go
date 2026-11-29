@@ -70,7 +70,8 @@ func NewHandler(_ messaging.Publisher) *Handler {
 
 // Handle applies every item of a batch. An item that can never be applied is
 // logged and counted as handled; any other failure asks for the redelivery of
-// the whole batch, whose items already applied then change nothing.
+// the whole batch. An item already applied changes nothing again, but for an
+// ensure older than a remove applied meanwhile: it makes the pointer again.
 func (h *Handler) Handle(_ context.Context, d amqp.Delivery) error {
 	switch d.RoutingKey {
 	case RoutingKeyBatch:

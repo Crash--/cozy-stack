@@ -709,7 +709,10 @@ on any instances, by batches of at most 200 items:
 
 - An item that can never be applied (unknown instance, missing field) is
   logged and dropped. Any other failure sends the whole batch back to the
-  queue; the items already applied then change nothing. There is no reply.
+  queue, and its items are applied again: those already applied change
+  nothing, with one limit. A removed pointer leaves no trace of its `asOf`, so
+  an `ensure` older than a `remove` applied meanwhile, in a batch that comes
+  back, makes the pointer again; the next sync removes it. There is no reply.
 
 The same queue takes `drive.sharing.describe`,
 `{ "instance": "acme.example.net", "sharing_id": "…" }`: the owner of the
