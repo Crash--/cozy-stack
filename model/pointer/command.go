@@ -162,8 +162,10 @@ func (it *Item) check(b *Batch) error {
 		if len(it.Wanted) > MaxWanted {
 			return fmt.Errorf("%d wanted, at most %d", len(it.Wanted), MaxWanted)
 		}
-		for _, w := range it.Wanted {
-			if strings.TrimSpace(w.ExternalID) == "" || w.Name == "" || strings.ContainsAny(w.Name, "/\x00") {
+		for i := range it.Wanted {
+			w := &it.Wanted[i]
+			w.ExternalID = strings.TrimSpace(w.ExternalID)
+			if w.ExternalID == "" || w.Name == "" || strings.ContainsAny(w.Name, "/\x00") {
 				return fmt.Errorf("invalid wanted %q %q", w.ExternalID, w.Name)
 			}
 		}
