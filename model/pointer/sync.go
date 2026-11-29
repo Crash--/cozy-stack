@@ -101,10 +101,14 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 // outOfScope tells if a sync leaves the file alone: it is in the tree of a
 // shared drive the instance owns, or was before going to the trash, or it is
 // in the trash with no place to tell (a file of a folder put in the trash
-// keeps no restore path).
+// keeps no restore path), or its folder is gone. Any other failure to read
+// its place is returned.
 func outOfScope(inst *instance.Instance, roots sharing.DriveRoots, f *vfs.FileDoc) (bool, error) {
 	if !f.Trashed {
 		sid, err := roots.Holding(inst, f)
+		if errors.Is(err, vfs.ErrParentDoesNotExist) {
+			return true, nil
+		}
 		return sid != "", err
 	}
 	if f.RestorePath == "" {

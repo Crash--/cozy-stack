@@ -571,7 +571,10 @@ func (c *couchdbIndexer) FilePath(doc *FileDoc) (string, error) {
 	} else {
 		parent, err := c.DirByID(doc.DirID)
 		if err != nil {
-			return "", ErrParentDoesNotExist
+			if os.IsNotExist(err) {
+				return "", ErrParentDoesNotExist
+			}
+			return "", err
 		}
 		parentPath = parent.Fullpath
 	}
