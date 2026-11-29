@@ -391,6 +391,9 @@ func ModifyFileMetadata(fs VFS, olddoc *FileDoc, patch *DocPatch) (*FileDoc, err
 	} else {
 		mime, class = olddoc.Mime, olddoc.Class
 	}
+	if patch.Mime != nil {
+		mime, class = *patch.Mime, olddoc.Class
+	}
 
 	if trashed && olddoc.DirID != *patch.DirID {
 		return nil, ErrFileInTrash

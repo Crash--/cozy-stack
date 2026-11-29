@@ -485,6 +485,9 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	// The asOf is written even when nothing else changes: an older command
 	// arriving later must find it
 	patch.Metadata = &merged
+	// A new extension would give the file another mime, and take it out of the
+	// pointers of the batch
+	patch.Mime = &b.Mime
 	moves := !file.Trashed && it.DirID != "" && file.DirID != it.DirID
 	if moves {
 		dirID := it.DirID

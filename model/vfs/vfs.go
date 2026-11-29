@@ -366,6 +366,9 @@ type DocPatch struct {
 	Executable  *bool      `json:"executable,omitempty"`
 	Encrypted   *bool      `json:"encrypted,omitempty"`
 	Class       *string    `json:"class,omitempty"`
+	// Mime fixes the mime of a file whose name changes its extension: never
+	// read from a request, only set by the callers that own the file type.
+	Mime *string `json:"-"`
 
 	Metadata *Metadata `json:"metadata,omitempty"`
 
