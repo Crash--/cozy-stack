@@ -122,6 +122,23 @@ func TestNobodyActsOnAnOrganizationInstance(t *testing.T) {
 	assert.Nil(t, actorOfInstance(&instance.Instance{Domain: "bob.example.net", OrgID: "acme"}))
 }
 
+func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
+	var got []*File
+	emit = func(_ prefixer.Prefixer, _ string, data any) { got = append(got, data.(*File)) }
+	t.Cleanup(func() { emit = Emit })
+	db := prefixer.NewPrefixer(0, "alice.example", "alice")
+	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
+	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
+	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta, Trashed: true}
+	trashed.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
+
+	fileChanged(db, file, trashed)
+	fileChanged(db, trashed, file)
+	require.Len(t, got, 2)
+	assert.Equal(t, &Author{Instance: "https://bob.example", Email: "bob@example.net"}, got[0].Author)
+	assert.Nil(t, got[1].Author, "a write of the owner, or of the service, names no author")
+}
+
 func TestTheArrivalOfAMovedPointerIsNoCreation(t *testing.T) {
 	var got []string
 	emit = func(_ prefixer.Prefixer, eventType string, _ any) { got = append(got, eventType) }

@@ -646,6 +646,7 @@ func applyPatch(c echo.Context, fs vfs.VFS, patch *docPatch) (err error) {
 		if dir != nil {
 			return fs.DestroyDirAndContent(dir, fs.EnsureErased)
 		}
+		files.MarkAuthor(c, file)
 		return fs.DestroyFile(file)
 	}
 
@@ -1710,6 +1711,9 @@ func proxyWithLinkMutationGuard(fn func(c echo.Context, inst *instance.Instance,
 				return err
 			}
 			SetSharedDriveMember(c, member)
+			if member != nil {
+				middlewares.SetAuthor(c, &middlewares.Author{Instance: member.Instance, Email: member.Email})
+			}
 			if err := guardSharedDriveRouteForMember(c, inst, s); err != nil {
 				return err
 			}

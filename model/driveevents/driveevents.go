@@ -85,6 +85,9 @@ type File struct {
 	WrittenBy string `json:"written_by,omitempty"`
 	// Actor is the owner of the instance, absent on an organization instance.
 	Actor *Actor `json:"actor,omitempty"`
+	// Author is the member of a shared drive who made the write at its owner,
+	// absent for a write of the owner or of the service.
+	Author *Author `json:"author,omitempty"`
 	// DriveID is the shared drive of this instance holding the file, if any,
 	// and DriveName its name.
 	DriveID   string `json:"drive_id,omitempty"`
@@ -114,6 +117,13 @@ type DriveMember struct {
 	Email    string `json:"email,omitempty"`
 	ReadOnly bool   `json:"read_only"`
 	Status   string `json:"status"`
+}
+
+// Author is a member of a shared drive who writes at its owner: the instance
+// of the member, and the email of the member in the sharing.
+type Author struct {
+	Instance string `json:"instance"`
+	Email    string `json:"email,omitempty"`
 }
 
 // Actor is the person who owns the instance of a file.
@@ -342,6 +352,9 @@ func fileDataIn(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef, drive
 	}
 	f.WrittenBy = writtenBy(doc, now)
 	f.Actor = actorOf(db)
+	if a := doc.Author(); a != nil {
+		f.Author = &Author{Instance: a.Instance, Email: a.Email}
+	}
 	if from != nil {
 		f.From = &File{ID: from.ID, Instance: from.Instance, DirID: from.DirID, DriveID: from.DriveID, UpdatedAt: now}
 		if f.From.Instance == "" {

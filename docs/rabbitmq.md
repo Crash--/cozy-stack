@@ -306,6 +306,10 @@ CloudEvents read by other apps, with the event type as routing key and
     that names no app;
   - `actor`: the owner of the instance (`sub`, their OIDC id, and `email`);
     absent on an organization instance;
+  - `author`: for a write made by a member of a shared drive at its owner (by
+    the routes `/sharings/drives/:id/…`), the member (`instance`, and `email`
+    in the sharing); absent for a write of the owner, whose `actor` is the
+    owner of the instance, or of the service;
   - `drive_id` and `drive_name`: the shared drive of the instance holding the
     file;
   - `trashed`, and `updated_at`: the time of the write, so that a consumer

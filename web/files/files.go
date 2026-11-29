@@ -167,6 +167,7 @@ func createFileHandler(c echo.Context, fs vfs.VFS, sharedDrive *sharing.Sharing)
 		}
 	}
 	doc.CozyMetadata, _ = CozyMetadataFromClaims(c, true)
+	MarkAuthor(c, doc)
 
 	err = checkPerm(c, "POST", nil, doc)
 	if err != nil {
@@ -838,6 +839,7 @@ func applyPatch(c echo.Context, fs vfs.VFS, patch *docPatch) (err error) {
 			inst := middlewares.GetInstance(c)
 			err = fs.DestroyDirAndContent(dir, pushTrashJob(inst))
 		} else {
+			MarkAuthor(c, file)
 			err = fs.DestroyFile(file)
 		}
 	} else if patch.Trash {
@@ -908,6 +910,7 @@ func applyPatches(c echo.Context, fs vfs.VFS, patches []*docPatch) (errors []*js
 				inst := middlewares.GetInstance(c)
 				errp = fs.DestroyDirAndContent(dir, pushTrashJob(inst))
 			} else if file != nil {
+				MarkAuthor(c, file)
 				errp = fs.DestroyFile(file)
 			}
 		} else if patch.Trash {
@@ -1809,6 +1812,7 @@ func Destroy(c echo.Context, sharedDrive *sharing.Sharing) error {
 	if dir != nil {
 		err = inst.VFS().DestroyDirAndContent(dir, pushTrashJob(inst))
 	} else {
+		MarkAuthor(c, file)
 		err = inst.VFS().DestroyFile(file)
 	}
 	if err != nil {
@@ -2723,7 +2727,16 @@ func UpdateDirCozyMetadata(c echo.Context, dir *vfs.DirDoc) {
 	}
 }
 
+// MarkAuthor tells the file events who writes: a member of a shared drive
+// writing at its owner.
+func MarkAuthor(c echo.Context, file *vfs.FileDoc) {
+	if author, ok := middlewares.GetAuthor(c); ok {
+		file.MarkAuthor(vfs.Author{Instance: author.Instance, Email: author.Email})
+	}
+}
+
 func UpdateFileCozyMetadata(c echo.Context, file *vfs.FileDoc, setUploadFields bool) {
+	MarkAuthor(c, file)
 	var oldSourceAccount, oldSourceIdentifier string
 	fcm, slug := CozyMetadataFromClaims(c, setUploadFields)
 	if file.CozyMetadata == nil {
