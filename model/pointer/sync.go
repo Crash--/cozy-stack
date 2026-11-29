@@ -111,15 +111,31 @@ func outOfScope(inst *instance.Instance, roots sharing.DriveRoots, f *vfs.FileDo
 		}
 		return sid != "", err
 	}
-	if f.RestorePath == "" {
-		return true, nil
-	}
+	return f.RestorePath == "" || restoresInDrive(roots, f), nil
+}
+
+// restoresInDrive tells if a file in the trash goes back to the tree of a drive.
+func restoresInDrive(roots sharing.DriveRoots, f *vfs.FileDoc) bool {
 	for _, root := range roots {
 		if f.RestorePath == root || strings.HasPrefix(f.RestorePath, root+"/") {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+// inDriveTree tells if the file is in the tree of a shared drive the instance
+// owns, or was before going to the trash. A file whose folder is gone is in
+// none.
+func inDriveTree(inst *instance.Instance, roots sharing.DriveRoots, f *vfs.FileDoc) (bool, error) {
+	if f.Trashed {
+		return restoresInDrive(roots, f), nil
+	}
+	sid, err := roots.Holding(inst, f)
+	if errors.Is(err, vfs.ErrParentDoesNotExist) {
+		return false, nil
+	}
+	return sid != "", err
 }
 
 // changedSince tells if the file was made or changed, by a person or a client

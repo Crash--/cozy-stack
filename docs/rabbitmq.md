@@ -318,7 +318,9 @@ CloudEvents read by other apps, with the event type as routing key and
 - `com.twake.drive.sharing.drive.state.v1`: the reply to
   `drive.sharing.describe`, a shared drive as its owner holds it at `at`:
   `sharing_id`, `instance` (the owner), `name`, `file_ids` (its root), and
-  every recipient in `members` (`member`, `email`, `read_only`, `status`).
+  every member in `members` (`member`, `email`, `read_only`, `status`), the
+  owner first with the status `owner` (its `email` is the one of the sharing,
+  else the one of the settings of the instance).
 
 ### Handlers
 
@@ -651,8 +653,14 @@ on any instances, by batches of at most 200 items:
 }
 ```
 
-- An item names the pointer by `fileId`, or else by `externalId`: an
-  instance holds at most one pointer per document.
+- An item names the pointer by `fileId`, or else by `externalId`. An
+  instance holds at most one personal pointer per document, and one more in
+  the tree of each shared drive it owns that holds the document. Without
+  `fileId`, an item looks for its pointer among the personal ones (outside
+  the trees of the drives the instance owns), unless its `scope` is `drive`,
+  or it has a `member`, or it is an `ensure` whose `dirId` is in such a tree:
+  it then looks in those trees only. An explicit `scope` (`personal` or
+  `drive`) wins over the other two rules.
 - `ensure` creates the pointer, or brings it to its name, role
   (`metadata.externalRole`) and folder (`dirId`, else `folder` at the root,
   created if missing). A pointer in the trash stays there. With `member`, the

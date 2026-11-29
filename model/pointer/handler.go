@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,7 +161,7 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 			if it.Fallback != nil {
 				return applyFallback(b, it)
 			}
-			it.DirID, it.Member = "", ""
+			it.DirID, it.Member, it.Scope = "", "", ""
 		}
 	}
 	if it.Op == OpEnsure && it.Member != "" && it.DirID != "" {
@@ -177,7 +178,11 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 	}
 	defer mu.Unlock()
 
-	file, err := find(inst, it.FileID, it.ExternalID)
+	inDrive, err := it.inDriveScope(inst)
+	if err != nil {
+		return "", err
+	}
+	file, err := find(inst, it.FileID, it.ExternalID, inDrive)
 	if err != nil {
 		return "", err
 	}
@@ -229,7 +234,7 @@ func trashOrRestore(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileD
 // applyFallback applies an ensure to its fallback instance and folder.
 func applyFallback(b *Batch, it *Item) (Outcome, error) {
 	fb := *it
-	fb.Instance, fb.DirID, fb.Member, fb.Fallback = it.Fallback.Instance, "", "", nil
+	fb.Instance, fb.DirID, fb.Member, fb.Scope, fb.Fallback = it.Fallback.Instance, "", "", "", nil
 	fbBatch := *b
 	fbBatch.Folder = it.Fallback.Folder
 	return apply(&fbBatch, &fb)
@@ -282,7 +287,36 @@ func Ensure(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) (*vf
 	return doc, nil
 }
 
-func find(inst *instance.Instance, fileID, externalID string) (*vfs.FileDoc, error) {
+// inDriveScope tells where the item looks for its pointer: in the trees of
+// the shared drives the instance owns, or among its personal pointers. An
+// explicit scope wins, then a member, then a dirId in such a tree.
+func (it *Item) inDriveScope(inst *instance.Instance) (bool, error) {
+	switch {
+	case it.Scope == ScopeDrive || (it.Scope == "" && it.Member != ""):
+		return true, nil
+	case it.Scope != "" || it.Op != OpEnsure || it.DirID == "" || it.FileID != "":
+		return false, nil
+	}
+	roots, err := sharing.DriveRootsOf(inst)
+	if err != nil || len(roots) == 0 {
+		return false, err
+	}
+	dir, err := inst.VFS().DirByID(it.DirID)
+	if err != nil {
+		if os.IsNotExist(err) || couchdb.IsNotFoundError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, root := range roots {
+		if dir.Fullpath == root || strings.HasPrefix(dir.Fullpath, root+"/") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func find(inst *instance.Instance, fileID, externalID string, inDrive bool) (*vfs.FileDoc, error) {
 	if fileID != "" {
 		file, err := inst.VFS().FileByID(fileID)
 		if err == nil {
@@ -293,7 +327,31 @@ func find(inst *instance.Instance, fileID, externalID string) (*vfs.FileDoc, err
 		}
 		return nil, nil
 	}
-	return FindByExternalID(inst, externalID)
+	return findInScope(inst, externalID, inDrive)
+}
+
+// findInScope returns the pointer of a document in the trees of the shared
+// drives the instance owns, or among the others: a person who owns a drive
+// holds the pointer of a document there and her own pointer of it.
+func findInScope(inst *instance.Instance, externalID string, inDrive bool) (*vfs.FileDoc, error) {
+	candidates, err := findAll(inst, externalID)
+	if err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	roots, err := sharing.DriveRootsOf(inst)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range candidates {
+		in, err := inDriveTree(inst, roots, f)
+		if err != nil {
+			return nil, err
+		}
+		if in == inDrive {
+			return f, nil
+		}
+	}
+	return nil, nil
 }
 
 var externalIDIndex = mango.MakeIndex(consts.Files, "by-external-id", mango.IndexDef{Fields: []string{"metadata.externalId"}})
@@ -303,6 +361,16 @@ var externalIDIndex = mango.MakeIndex(consts.Files, "by-external-id", mango.Inde
 // that the service has not taken in yet is not: it keeps the externalId of
 // its source.
 func FindByExternalID(inst *instance.Instance, externalID string) (*vfs.FileDoc, error) {
+	files, err := findAll(inst, externalID)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	return files[0], nil
+}
+
+// findAll returns the files of the instance holding the document, but the
+// copies not taken in yet.
+func findAll(inst *instance.Instance, externalID string) ([]*vfs.FileDoc, error) {
 	if externalID == "" {
 		return nil, nil
 	}
@@ -311,12 +379,13 @@ func FindByExternalID(inst *instance.Instance, externalID string) (*vfs.FileDoc,
 	if err != nil {
 		return nil, err
 	}
+	handled := files[:0]
 	for _, f := range files {
 		if !isUnhandledCopy(f) {
-			return f, nil
+			handled = append(handled, f)
 		}
 	}
-	return nil, nil
+	return handled, nil
 }
 
 // isUnhandledCopy tells if the file is a copy of a pointer made in Drive that

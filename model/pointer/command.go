@@ -39,6 +39,12 @@ const (
 // instance, outside the shared drives it owns.
 const ScopePersonal = "personal"
 
+// ScopeDrive, on an item that is not a sync, looks for its pointer in the
+// trees of the shared drives the instance owns only. Without it, an item
+// looks among the personal pointers, unless it has a member or a dirId in
+// such a tree.
+const ScopeDrive = "drive"
+
 // MaxWanted is the largest wanted state of a sync.
 const MaxWanted = 10000
 
@@ -80,7 +86,8 @@ type Item struct {
 	// command than the last one applied to the pointer changes nothing.
 	AsOf time.Time `json:"asOf"`
 	// Scope and Wanted are the state a sync brings: every pointer of the scope
-	// not in Wanted goes.
+	// not in Wanted goes. On another item, Scope tells where to look for the
+	// pointer when it has no fileId.
 	Scope  string   `json:"scope,omitempty"`
 	Wanted []Wanted `json:"wanted,omitempty"`
 	// guarded marks a step of a sync: it removes nothing a person made or
@@ -140,6 +147,9 @@ func (it *Item) check(b *Batch) error {
 		return fmt.Errorf("missing externalId")
 	case it.AsOf.IsZero():
 		return fmt.Errorf("missing asOf")
+	}
+	if it.Op != OpSync && it.Scope != "" && it.Scope != ScopePersonal && it.Scope != ScopeDrive {
+		return fmt.Errorf("unknown scope %q", it.Scope)
 	}
 	switch it.Op {
 	case OpSync:

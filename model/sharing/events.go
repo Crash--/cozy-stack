@@ -59,9 +59,11 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) {
 		data.FileIDs = rule.Values
 	}
 	for i, m := range s.Members {
-		if i > 0 {
-			data.Members = append(data.Members, driveevents.DriveMember{Member: m.Instance, Email: m.Email, ReadOnly: m.ReadOnly, Status: m.Status})
+		email := m.Email
+		if i == 0 && email == "" {
+			email, _ = inst.SettingsEMail()
 		}
+		data.Members = append(data.Members, driveevents.DriveMember{Member: m.Instance, Email: email, ReadOnly: m.ReadOnly, Status: m.Status})
 	}
 	emitEvent(inst, driveevents.DriveStateEvent, data)
 }

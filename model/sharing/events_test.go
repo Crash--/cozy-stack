@@ -40,7 +40,7 @@ func TestMemberEventsFromTheOwnerOnly(t *testing.T) {
 	}, got)
 }
 
-func TestDriveStateNamesEveryRecipient(t *testing.T) {
+func TestDriveStateNamesTheOwnerAndEveryRecipient(t *testing.T) {
 	var state *driveevents.DriveState
 	var eventType string
 	emitEvent = func(_ prefixer.Prefixer, typ string, data any) {
@@ -49,7 +49,7 @@ func TestDriveStateNamesEveryRecipient(t *testing.T) {
 	t.Cleanup(func() { emitEvent = driveevents.Emit })
 
 	s := &Sharing{SID: "s1", Owner: true, Drive: true, Description: "Team", Members: []Member{
-		{Status: MemberStatusOwner, Instance: "https://acme.example"},
+		{Status: MemberStatusOwner, Instance: "https://acme.example", Email: "acme@example.net"},
 		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
 		{Status: MemberStatusMailNotSent, Instance: "https://carol.example", Email: "carol@example.net", ReadOnly: true},
 	}, Rules: []Rule{{DocType: "io.cozy.files", Values: []string{"root-1"}}}}
@@ -62,6 +62,7 @@ func TestDriveStateNamesEveryRecipient(t *testing.T) {
 	assert.Equal(t, []string{"root-1"}, state.FileIDs)
 	assert.False(t, state.At.IsZero())
 	assert.Equal(t, []driveevents.DriveMember{
+		{Member: "https://acme.example", Email: "acme@example.net", Status: MemberStatusOwner},
 		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
 		{Member: "https://carol.example", Email: "carol@example.net", ReadOnly: true, Status: MemberStatusMailNotSent},
 	}, state.Members)
