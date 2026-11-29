@@ -305,7 +305,10 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 		}
 		emit(db, FileMoved, fileData(db, newdoc, from))
 	case olddoc.DocName != newdoc.DocName || metadataChanged(olddoc.Metadata, newdoc.Metadata):
-		emit(db, FileUpdated, fileData(db, newdoc, nil))
+		updated := fileData(db, newdoc, nil)
+		// The name before tells the suffix the stack gave from a rename
+		updated.From = &File{ID: olddoc.ID(), Instance: db.DomainName(), Name: olddoc.DocName, UpdatedAt: updated.UpdatedAt}
+		emit(db, FileUpdated, updated)
 	}
 }
 

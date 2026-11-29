@@ -98,6 +98,7 @@ func TestFileChanged(t *testing.T) {
 	assert.Equal(t, "drive-1", got[2].file.DriveID)
 	assert.Equal(t, "", got[3].file.DriveID)
 	assert.Equal(t, "b.docs-note", got[3].file.Name)
+	assert.Equal(t, &File{ID: "f1", Instance: "alice.example", Name: "a.docs-note"}, got[3].file.From, "an update names the previous name")
 	assert.Equal(t, &File{ID: "f1", Instance: "alice.example"}, got[4].file.From)
 	assert.Nil(t, got[5].file.From)
 	assert.Equal(t, "f9", got[7].file.ID)

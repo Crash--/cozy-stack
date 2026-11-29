@@ -311,7 +311,9 @@ CloudEvents read by other apps, with the event type as routing key and
   - `trashed`, and `updated_at`: the time of the write, so that a consumer
     keeps the latest of two gestures delivered out of order;
   - `from`: for a copy or a move, the source file (`id`, `instance`,
-    `dir_id`, and for a move the `drive_id` it left).
+    `dir_id`, and for a move the `drive_id` it left); for an update, the file
+    before (`id`, `instance`, and its previous `name`, which tells the suffix
+    the stack gives to a name taken, "A (2)", from a rename made by a person).
   A folder moved in the same instance, or made a shared drive, changes the
   drive of the pointers below it without writing them: each of them gets a
   `file.moved`, with `from.dir_id` its own folder and `from.drive_id` the drive
