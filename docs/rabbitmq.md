@@ -664,7 +664,10 @@ on any instances, by batches of at most 200 items:
   the trees of the drives the instance owns), unless its `scope` is `drive`,
   or it has a `member`, or it is an `ensure` whose `dirId` is in such a tree:
   it then looks in those trees only. An explicit `scope` (`personal` or
-  `drive`) wins over the other two rules.
+  `drive`) wins over the other two rules. A `fileId` must name a pointer of
+  the same `externalId` and of the `mime` of the batch, or a copy made in
+  Drive that the service takes in (marked `externalCopyOf`); any other file is
+  left alone, as if the pointer was not found.
 - `ensure` creates the pointer, or brings it to its name, role
   (`metadata.externalRole`) and folder (`dirId`, else `folder` at the root,
   created if missing). A pointer in the trash stays there. With `member`, the

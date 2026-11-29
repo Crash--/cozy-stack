@@ -182,7 +182,7 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 	if err != nil {
 		return "", err
 	}
-	file, err := find(inst, it.FileID, it.ExternalID, inDrive)
+	file, err := find(inst, b.Mime, it.FileID, it.ExternalID, inDrive)
 	if err != nil {
 		return "", err
 	}
@@ -316,10 +316,19 @@ func (it *Item) inDriveScope(inst *instance.Instance) (bool, error) {
 	return false, nil
 }
 
-func find(inst *instance.Instance, fileID, externalID string, inDrive bool) (*vfs.FileDoc, error) {
+// find returns the file an item names: by fileId when it has one, which must
+// be a pointer of the document and of the mime of the batch, else a copy made
+// in Drive that the service takes in. Any other file is left alone, as if it
+// was not found.
+func find(inst *instance.Instance, mime string, fileID, externalID string, inDrive bool) (*vfs.FileDoc, error) {
 	if fileID != "" {
 		file, err := inst.VFS().FileByID(fileID)
 		if err == nil {
+			id, _ := file.Metadata[ExternalIDKey].(string)
+			if !isUnhandledCopy(file) && (id != externalID || file.Mime != mime) {
+				log.WithDomain(inst.Domain).Warnf("file %s is no pointer of %s", fileID, externalID)
+				return nil, nil
+			}
 			return file, nil
 		}
 		if !os.IsNotExist(err) && !couchdb.IsNotFoundError(err) {
