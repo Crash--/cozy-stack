@@ -121,6 +121,16 @@ func TestNobodyActsOnAnOrganizationInstance(t *testing.T) {
 	assert.Nil(t, actorOfInstance(&instance.Instance{Domain: "bob.example.net", OrgID: "acme"}))
 }
 
+func TestMetadataChangedWithStructuredValues(t *testing.T) {
+	old := vfs.Metadata{ExternalIDKey: []any{"a"}, ExternalRoleKey: map[string]any{"r": 1}}
+	same := vfs.Metadata{ExternalIDKey: []any{"a"}, ExternalRoleKey: map[string]any{"r": 1}}
+	other := vfs.Metadata{ExternalIDKey: []any{"b"}, ExternalRoleKey: map[string]any{"r": 1}}
+	assert.NotPanics(t, func() {
+		assert.False(t, metadataChanged(old, same))
+		assert.True(t, metadataChanged(old, other))
+	})
+}
+
 func TestWrittenBy(t *testing.T) {
 	now := time.Now()
 	doc := &vfs.FileDoc{CozyMetadata: &vfs.FilesCozyMetadata{}}

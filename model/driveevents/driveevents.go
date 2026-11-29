@@ -6,6 +6,7 @@
 package driveevents
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/cozy/cozy-stack/model/instance"
@@ -300,7 +301,7 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 
 func metadataChanged(old, updated vfs.Metadata) bool {
 	for _, key := range []string{ExternalIDKey, ExternalRoleKey} {
-		if old[key] != updated[key] {
+		if fmt.Sprint(old[key]) != fmt.Sprint(updated[key]) {
 			return true
 		}
 	}
