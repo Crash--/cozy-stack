@@ -78,7 +78,7 @@ func TestASyncLeavesTheReplicasOfASharedFolderAlone(t *testing.T) {
 	_, err = inst.VFS().FileByID(own.ID())
 	assert.Error(t, err, "a personal pointer that is not wanted goes")
 
-	_, err = Apply(b, &Item{Op: OpEnsure, Instance: inst.Domain, ExternalID: "doc-replica", Name: "Replica.docs-note", AsOf: t0.Add(time.Minute)})
+	_, err = Apply(b, &Item{Op: OpEnsure, Instance: inst.Domain, ExternalID: "doc-replica", Name: "Replica.docs-note", AsOf: time.Now().UTC()})
 	require.NoError(t, err)
 	assert.Len(t, pointersOf(t, inst, "doc-replica"), 2, "an ensure makes the personal pointer next to the replica, and leaves the replica alone")
 }

@@ -94,9 +94,6 @@ type Item struct {
 	// changed since asOf (a copy made in Drive, a pointer just moved out of a
 	// drive).
 	guarded bool
-	// asOfOnly marks a step of a sync for a pointer that is already as
-	// wanted: only its asOf is written.
-	asOfOnly bool
 }
 
 // Wanted is a pointer a sync keeps or creates.

@@ -188,6 +188,9 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 	if err != nil {
 		return "", err
 	}
+	if stale, err := staleByMark(inst, b, it, file, at); err != nil || stale {
+		return Stale, err
+	}
 	if file != nil && olderThanApplied(file, it.AsOf) {
 		return Stale, nil
 	}
@@ -195,9 +198,6 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 	case OpEnsure:
 		if file == nil && it.OnlyIfExists {
 			return Gone, nil
-		}
-		if file != nil && it.asOfOnly {
-			return Done, writeAsOf(inst, b, it, file)
 		}
 		// A trash or a restore made since the read wins: its own event follows
 		if file != nil && it.Trashed != nil && *it.Trashed != file.Trashed && !changedSince(file, it.AsOf) {
@@ -503,18 +503,6 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	patch.UpdatedAt = &now
 	markWrite(inst, file, b.App, it.AsOf)
 	return vfs.ModifyFileMetadata(fs, file, patch)
-}
-
-// writeAsOf writes the asOf of the item in the pointer, and nothing else.
-func writeAsOf(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) error {
-	merged := vfs.Metadata{}
-	for k, v := range file.Metadata {
-		merged[k] = v
-	}
-	merged[ExternalAsOfKey] = it.AsOf.UTC().Format(time.RFC3339Nano)
-	markWrite(inst, file, b.App, it.AsOf)
-	_, err := vfs.ModifyFileMetadata(inst.VFS(), file, &vfs.DocPatch{Metadata: &merged})
-	return err
 }
 
 // uniqueName suffixes the name when a file or a folder of the folder has it, as

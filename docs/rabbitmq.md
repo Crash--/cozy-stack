@@ -693,9 +693,13 @@ on any instances, by batches of at most 200 items:
   pointer (`externalId`, `name`, `role`, `onlyIfExists`, `trashed`) is ensured,
   every other pointer of the scope is removed, and so is a second file for the
   same document, all under the `asOf` of the sync. A pointer already at its
-  name (but for a ` (2)` suffix), role and trash state only gets the `asOf` of
-  the sync in `metadata.externalAsOf`, so that a command read before the sync
-  and redelivered after it is ignored. A
+  name (but for a ` (2)` suffix), role and trash state is not written. Once
+  applied, the sync leaves its `asOf` as the mark of the personal pointers of
+  `mime` on the instance (a document of `io.cozy.files.pointer.syncs`): a
+  command on a personal pointer, by `externalId` or by a `fileId` in that
+  scope, read before the mark is ignored, whether or not the sync wrote the
+  pointer. A command in a drive keeps only the guard of its pointer, and a sync
+  read before the mark is ignored. A
   sync removes nothing, and moves nothing in or out of the trash, that was
   made or changed at or after its `asOf` (`createdAt`, `cozyMetadata.updatedAt`):
   a copy made in Drive meanwhile stays. A pointer in the trash without a
@@ -714,7 +718,9 @@ on any instances, by batches of at most 200 items:
   queue, and its items are applied again: those already applied change
   nothing, with one limit. A removed pointer leaves no trace of its `asOf`, so
   an `ensure` older than a `remove` applied meanwhile, in a batch that comes
-  back, makes the pointer again; the next sync removes it. There is no reply.
+  back, makes the pointer again; the next sync removes it. The mark of a sync
+  covers the personal pointers it removed: an `ensure` read before it does not
+  make them again. There is no reply.
 
 The same queue takes `drive.sharing.describe`,
 `{ "instance": "acme.example.net", "sharing_id": "…" }`: the owner of the

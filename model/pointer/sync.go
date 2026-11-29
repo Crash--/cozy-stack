@@ -22,6 +22,13 @@ import (
 // pointer is ensured, every other one goes, and so does a second file for the
 // same document. Each step is an item of its own, under the asOf of the sync.
 func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
+	mark, err := readSyncMark(inst, b.Mime)
+	if err != nil {
+		return "", err
+	}
+	if it.AsOf.Before(mark) {
+		return Stale, nil
+	}
 	files, err := List(inst)
 	if err != nil {
 		return "", err
@@ -68,13 +75,12 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 		if kept == nil && w.OnlyIfExists {
 			continue
 		}
-		// An unchanged pointer gets its asOf only: an older command that is
-		// redelivered later must find it
-		asOfOnly := kept != nil && unchanged(kept, w)
-		if asOfOnly && !appliedAsOf(kept).Before(it.AsOf) {
+		// An unchanged pointer is not written: the mark of the sync tells the
+		// commands read before it that they are stale
+		if kept != nil && unchanged(kept, w) {
 			continue
 		}
-		step := Item{Op: OpEnsure, Instance: it.Instance, ExternalID: w.ExternalID, Name: w.Name, Role: w.Role, OnlyIfExists: w.OnlyIfExists, Trashed: w.Trashed, AsOf: it.AsOf, guarded: true, asOfOnly: asOfOnly}
+		step := Item{Op: OpEnsure, Instance: it.Instance, ExternalID: w.ExternalID, Name: w.Name, Role: w.Role, OnlyIfExists: w.OnlyIfExists, Trashed: w.Trashed, AsOf: it.AsOf, guarded: true}
 		if kept != nil {
 			step.FileID = kept.ID()
 		}
@@ -97,7 +103,10 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 			}
 		}
 	}
-	return Done, transient
+	if transient != nil {
+		return Done, transient
+	}
+	return Done, writeSyncMark(inst, b.Mime, it.AsOf)
 }
 
 // changedSince tells if the file was made or changed, by a person or a client

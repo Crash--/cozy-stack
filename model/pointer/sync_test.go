@@ -104,12 +104,16 @@ func TestSync(t *testing.T) {
 	}}}
 	require.NoError(t, NewHandler(nil).Handle(context.Background(), amqp.Delivery{RoutingKey: RoutingKeyBatch, Body: mustJSON(t, body)}))
 
-	t.Run("AnUnchangedPointerOnlyGetsTheAsOfOfTheSync", func(t *testing.T) {
+	t.Run("AnUnchangedPointerIsNotWritten", func(t *testing.T) {
 		f, err := inst.VFS().FileByID(kept.ID())
 		require.NoError(t, err)
-		assert.Equal(t, t1.Format(time.RFC3339Nano), f.Metadata[ExternalAsOfKey])
-		assert.Equal(t, kept.DocName, f.DocName)
-		assert.Equal(t, "reader", f.Metadata[ExternalRoleKey])
+		assert.Equal(t, kept.Rev(), f.Rev())
+		assert.Equal(t, t0.Format(time.RFC3339Nano), f.Metadata[ExternalAsOfKey])
+	})
+	t.Run("TheSyncLeavesItsMark", func(t *testing.T) {
+		mark, err := readSyncMark(inst, b.Mime)
+		require.NoError(t, err)
+		assert.True(t, mark.Equal(t1), "mark %s, sync read at %s", mark, t1)
 	})
 	t.Run("APointerInAFolderPutInTheTrashStays", func(t *testing.T) {
 		f, err := inst.VFS().FileByID(inBox.ID())
