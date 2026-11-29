@@ -215,6 +215,7 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 		if it.guarded && changedSince(file, it.AsOf) {
 			return Stale, nil
 		}
+		markWrite(inst, file, b.App, it.AsOf)
 		return Done, inst.VFS().DestroyFile(file)
 	case OpTrash, OpRestore:
 		if file == nil {
