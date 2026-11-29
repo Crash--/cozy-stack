@@ -22,6 +22,16 @@ func init() {
 		}
 		return DriveOf(inst, doc)
 	}
+	driveevents.DriveRoots = func(db prefixer.Prefixer) (map[string]string, error) {
+		inst, ok := db.(*instance.Instance)
+		if !ok {
+			var err error
+			if inst, err = instance.Get(db.DomainName()); err != nil {
+				return nil, err
+			}
+		}
+		return DriveRootsOf(inst)
+	}
 	driveevents.DriveName = func(domain, sharingID string) string {
 		inst, err := instance.Get(domain)
 		if err != nil {

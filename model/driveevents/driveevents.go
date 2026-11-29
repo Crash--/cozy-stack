@@ -65,6 +65,7 @@ func init() {
 		WorkerFunc:   work,
 	})
 	vfs.FileChanged = fileChanged
+	vfs.DirChanged = dirChanged
 	permission.LinkChanged = linkChanged
 }
 
@@ -307,14 +308,19 @@ func metadataChanged(old, updated vfs.Metadata) bool {
 }
 
 func fileData(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef) *File {
+	var driveID, name string
+	if DriveOf != nil && !doc.Trashed {
+		driveID = DriveOf(db, doc)
+		name = driveName(db.DomainName(), driveID)
+	}
+	return fileDataIn(db, doc, from, driveID, name)
+}
+
+func fileDataIn(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef, driveID, driveLabel string) *File {
 	domain := db.DomainName()
 	// The event is emitted during the write: now is its time
 	now := time.Now().UTC()
-	f := &File{ID: doc.ID(), Instance: domain, DirID: doc.DirID, Name: doc.DocName, Mime: doc.Mime, Metadata: doc.Metadata, Trashed: doc.Trashed, UpdatedAt: now}
-	if DriveOf != nil && !doc.Trashed {
-		f.DriveID = DriveOf(db, doc)
-		f.DriveName = driveName(domain, f.DriveID)
-	}
+	f := &File{ID: doc.ID(), Instance: domain, DirID: doc.DirID, Name: doc.DocName, Mime: doc.Mime, Metadata: doc.Metadata, Trashed: doc.Trashed, UpdatedAt: now, DriveID: driveID, DriveName: driveLabel}
 	if doc.CozyMetadata != nil {
 		for _, entry := range doc.CozyMetadata.UpdatedByApps {
 			f.UpdatedByApps = append(f.UpdatedByApps, entry.Slug)

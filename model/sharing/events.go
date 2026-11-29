@@ -68,6 +68,33 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) {
 	emitEvent(inst, driveevents.DriveStateEvent, data)
 }
 
+// emitPointersInNewDrive tells that the pointers already in the folder of a
+// drive just created are in this drive now.
+func (s *Sharing) emitPointersInNewDrive(inst *instance.Instance) {
+	if !s.HasDirectoryDriveRoot() {
+		return
+	}
+	rootID, err := s.DriveRootID()
+	if err != nil {
+		return
+	}
+	root, err := inst.VFS().DirByID(rootID)
+	if err != nil {
+		return
+	}
+	after, err := DriveRootsOf(inst)
+	if err != nil {
+		return
+	}
+	before := make(map[string]string, len(after))
+	for sid, path := range after {
+		if sid != s.SID {
+			before[sid] = path
+		}
+	}
+	driveevents.EmitDriveChanges(inst, root, root.Fullpath, before, after)
+}
+
 // EmitMembers publishes a sharing.member.updated event for every recipient of
 // the sharing, as the owner knows them: the initial state of a consumer that
 // missed the events, or a resynchronisation.

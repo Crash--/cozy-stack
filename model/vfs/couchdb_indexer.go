@@ -327,8 +327,17 @@ func (c *couchdbIndexer) UpdateDirDoc(olddoc, newdoc *DirDoc) error {
 		}
 	}
 
+	if !oldTrashed && !newTrashed && newdoc.Fullpath != olddoc.Fullpath {
+		DirChanged(c.db, olddoc, newdoc)
+	}
+
 	return nil
 }
+
+// DirChanged is called once the index has moved a directory, outside the
+// trash: the files below it keep their dir_id and are not written, so
+// FileChanged does not see them go.
+var DirChanged = func(db prefixer.Prefixer, olddoc, newdoc *DirDoc) {}
 
 func (c *couchdbIndexer) DeleteDirDoc(doc *DirDoc) error {
 	// No sharing revocation here: this is also the path used to dissociate a

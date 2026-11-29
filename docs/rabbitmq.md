@@ -312,6 +312,10 @@ CloudEvents read by other apps, with the event type as routing key and
     keeps the latest of two gestures delivered out of order;
   - `from`: for a copy or a move, the source file (`id`, `instance`,
     `dir_id`, and for a move the `drive_id` it left).
+  A folder moved in the same instance, or made a shared drive, changes the
+  drive of the pointers below it without writing them: each of them gets a
+  `file.moved`, with `from.dir_id` its own folder and `from.drive_id` the drive
+  it left (empty if none), and its `cozyMetadata.updatedAt` is set to the move.
 - `com.twake.drive.sharing.member.added|updated|removed.v1`: a member of a
   sharing changed, published by the instance of the owner, with the member's
   instance and `email`.

@@ -538,6 +538,9 @@ func (s *Sharing) Create(inst *instance.Instance) (*permission.Permission, error
 				Warnf("Error on referenced_by for the sharing root (%s): %s", s.SID, err)
 		}
 	}
+	if s.Drive && s.Owner {
+		s.emitPointersInNewDrive(inst)
+	}
 
 	if s.Owner && s.PreviewPath != "" {
 		return s.CreatePreviewPermissions(inst)
