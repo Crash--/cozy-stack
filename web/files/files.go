@@ -351,6 +351,7 @@ func OverwriteFileContent(c echo.Context, sharedDrive *sharing.Sharing) (*vfs.Fi
 	}
 
 	newdoc.ReferencedBy = olddoc.ReferencedBy
+	newdoc.Metadata = newdoc.Metadata.KeepPointerKeysOf(olddoc.Metadata)
 
 	if err := CheckIfMatch(c, olddoc.Rev()); err != nil {
 		return nil, WrapVfsError(err)
@@ -667,6 +668,7 @@ func CopyVersionHandler(c echo.Context) error {
 			}
 		}
 	}
+	meta.DropPointerKeys()
 	keepCarbonCopy := true
 	keepElectronicSafe := true
 	for key := range meta {
@@ -699,7 +701,7 @@ func CopyVersionHandler(c echo.Context) error {
 	}
 
 	newdoc := olddoc.Clone().(*vfs.FileDoc)
-	newdoc.Metadata = meta
+	newdoc.Metadata = meta.KeepPointerKeysOf(olddoc.Metadata)
 	newdoc.Tags = utils.SplitTrimString(c.QueryParam("Tags"), TagSeparator)
 	UpdateFileCozyMetadata(c, newdoc, true)
 
@@ -856,6 +858,7 @@ func applyPatch(c echo.Context, fs vfs.VFS, patch *docPatch) (err error) {
 		} else {
 			oldFileName := file.DocName
 			UpdateFileCozyMetadata(c, file, false)
+			ProtectPointerKeys(&patch.DocPatch, file)
 			file, err = vfs.ModifyFileMetadata(fs, file, &patch.DocPatch)
 			if err == nil && patch.Name != nil && oldFileName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), file.ReferencedBy, file.DocName)
@@ -923,6 +926,7 @@ func applyPatches(c echo.Context, fs vfs.VFS, patches []*docPatch) (errors []*js
 		} else if file != nil {
 			oldFileName := file.DocName
 			UpdateFileCozyMetadata(c, file, false)
+			ProtectPointerKeys(&patch.DocPatch, file)
 			file, errp = vfs.ModifyFileMetadata(fs, file, &patch.DocPatch)
 			if errp == nil && patch.Name != nil && oldFileName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), file.ReferencedBy, file.DocName)
@@ -2566,8 +2570,25 @@ func FileDocFromReq(c echo.Context, name, dirID string) (*vfs.FileDoc, error) {
 			}
 		}
 	}
+	doc.Metadata.DropPointerKeys()
 
 	return doc, nil
+}
+
+// ProtectPointerKeys keeps a patch of a file from writing the metadata that
+// make it a pointer: the patch replaces the metadata, so the keys of the file
+// are put back, and those the client sends are dropped.
+func ProtectPointerKeys(patch *vfs.DocPatch, file *vfs.FileDoc) {
+	if patch.Metadata == nil {
+		return
+	}
+	protected := make(vfs.Metadata, len(*patch.Metadata))
+	for k, v := range *patch.Metadata {
+		protected[k] = v
+	}
+	protected.DropPointerKeys()
+	protected = protected.KeepPointerKeysOf(file.Metadata)
+	patch.Metadata = &protected
 }
 
 // CheckIfMatch checks if the revision provided matches the revision number
