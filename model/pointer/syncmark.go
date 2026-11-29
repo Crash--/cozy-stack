@@ -74,6 +74,11 @@ func staleByMark(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc,
 	if err != nil || mark.IsZero() || !it.AsOf.Before(mark) {
 		return false, err
 	}
+	// The sync leaves the copies not taken in yet alone: its mark says nothing
+	// of them
+	if file != nil && isUnhandledCopy(file) {
+		return false, nil
+	}
 	if file != nil && it.FileID != "" {
 		where, err := newPlacer(inst)
 		if err != nil {
