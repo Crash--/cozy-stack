@@ -68,17 +68,22 @@ func (p *placer) where(f *vfs.FileDoc) (place, error) {
 			return placePersonal, err
 		}
 	}
+	return p.ofPath(at), nil
+}
+
+// ofPath returns the place of a path: drive first, then a shared folder.
+func (p *placer) ofPath(at string) place {
 	for _, root := range p.drives {
 		if under(root, at) {
-			return placeDrive, nil
+			return placeDrive
 		}
 	}
 	for _, root := range p.shared {
 		if under(root, at) {
-			return placeShared, nil
+			return placeShared
 		}
 	}
-	return placePersonal, nil
+	return placePersonal
 }
 
 // outOfScope tells if a sync leaves the file alone: it is not a personal
@@ -88,17 +93,16 @@ func (p *placer) outOfScope(f *vfs.FileDoc) (bool, error) {
 	return at != placePersonal, err
 }
 
-// isIn tells if a lookup in the trees of the drives (inDrive) or among the
-// personal pointers finds the file there. A pointer in the trash with no
-// place, or with no folder, is personal for a lookup: the one made for the
-// document is that one.
-func (p *placer) isIn(f *vfs.FileDoc, inDrive bool) (bool, error) {
+// isIn tells if a lookup at a place finds the file there. A pointer in the
+// trash with no place, or with no folder, is personal for a lookup: the one
+// made for the document is that one.
+func (p *placer) isIn(f *vfs.FileDoc, want place) (bool, error) {
 	at, err := p.where(f)
 	if err != nil {
 		return false, err
 	}
-	if inDrive {
-		return at == placeDrive, nil
+	if want == placePersonal {
+		return at == placePersonal || at == placeLost, nil
 	}
-	return at == placePersonal || at == placeLost, nil
+	return at == want, nil
 }

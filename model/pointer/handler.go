@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"strings"
 	"sync"
 	"time"
 
@@ -181,11 +180,11 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 	}
 	defer mu.Unlock()
 
-	inDrive, err := it.inDriveScope(inst)
+	at, err := it.lookupPlace(inst)
 	if err != nil {
 		return "", err
 	}
-	file, err := find(inst, b.Mime, it.FileID, it.ExternalID, inDrive)
+	file, err := find(inst, b.Mime, it.FileID, it.ExternalID, at)
 	if err != nil {
 		return "", err
 	}
@@ -304,40 +303,36 @@ func Ensure(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) (*vf
 	return doc, nil
 }
 
-// inDriveScope tells where the item looks for its pointer: in the trees of
-// the shared drives the instance owns, or among its personal pointers. An
-// explicit scope wins, then a member, then a dirId in such a tree.
-func (it *Item) inDriveScope(inst *instance.Instance) (bool, error) {
+// lookupPlace tells where the item looks for its pointer: in the trees of the
+// shared drives the instance owns, in the folders of its other sharings, or
+// among its personal pointers. An explicit scope wins, then a member, then the
+// place of the dirId of an ensure.
+func (it *Item) lookupPlace(inst *instance.Instance) (place, error) {
 	switch {
 	case it.Scope == ScopeDrive || (it.Scope == "" && it.Member != ""):
-		return true, nil
+		return placeDrive, nil
 	case it.Scope != "" || it.Op != OpEnsure || it.DirID == "" || it.FileID != "":
-		return false, nil
-	}
-	roots, err := sharing.DriveRootsOf(inst)
-	if err != nil || len(roots) == 0 {
-		return false, err
+		return placePersonal, nil
 	}
 	dir, err := inst.VFS().DirByID(it.DirID)
 	if err != nil {
 		if os.IsNotExist(err) || couchdb.IsNotFoundError(err) {
-			return false, nil
+			return placePersonal, nil
 		}
-		return false, err
+		return placePersonal, err
 	}
-	for _, root := range roots {
-		if dir.Fullpath == root || strings.HasPrefix(dir.Fullpath, root+"/") {
-			return true, nil
-		}
+	where, err := newPlacer(inst)
+	if err != nil {
+		return placePersonal, err
 	}
-	return false, nil
+	return where.ofPath(dir.Fullpath), nil
 }
 
 // find returns the file an item names: by fileId when it has one, which must
 // be a pointer of the document and of the mime of the batch, else a copy made
 // in Drive that the service takes in. Any other file is left alone, as if it
 // was not found.
-func find(inst *instance.Instance, mime string, fileID, externalID string, inDrive bool) (*vfs.FileDoc, error) {
+func find(inst *instance.Instance, mime string, fileID, externalID string, at place) (*vfs.FileDoc, error) {
 	if fileID != "" {
 		file, err := inst.VFS().FileByID(fileID)
 		if err == nil {
@@ -353,13 +348,13 @@ func find(inst *instance.Instance, mime string, fileID, externalID string, inDri
 		}
 		return nil, nil
 	}
-	return findInScope(inst, externalID, inDrive)
+	return findInScope(inst, externalID, at)
 }
 
-// findInScope returns the pointer of a document in the trees of the shared
-// drives the instance owns, or among the others: a person who owns a drive
-// holds the pointer of a document there and her own pointer of it.
-func findInScope(inst *instance.Instance, externalID string, inDrive bool) (*vfs.FileDoc, error) {
+// findInScope returns the pointer of a document at a place: an instance holds
+// the pointer of a document in a drive it owns, in the folder of a sharing, and
+// the personal one.
+func findInScope(inst *instance.Instance, externalID string, at place) (*vfs.FileDoc, error) {
 	candidates, err := findAll(inst, externalID)
 	if err != nil || len(candidates) == 0 {
 		return nil, err
@@ -369,7 +364,7 @@ func findInScope(inst *instance.Instance, externalID string, inDrive bool) (*vfs
 		return nil, err
 	}
 	for _, f := range candidates {
-		in, err := where.isIn(f, inDrive)
+		in, err := where.isIn(f, at)
 		if err != nil {
 			return nil, err
 		}
