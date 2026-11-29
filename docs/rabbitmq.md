@@ -259,23 +259,36 @@ replay the queue once the failure is over.
 
 ```sh
 export RABBITMQ_API=http://rabbitmq:15672 RABBITMQ_USER=… RABBITMQ_PASSWORD=…
-scripts/replay-dead-letters.py --dry-run stack.dead.letter.drive.pointers   # the origins, no change
-scripts/replay-dead-letters.py stack.dead.letter.drive.pointers
+scripts/replay-dead-letters.py --dry-run     # the origins, no change
+scripts/replay-dead-letters.py               # the backup is dead-letters-<date>.jsonl, or --backup FILE
+scripts/replay-dead-letters.py --from-backup dead-letters-20261129-101500.jsonl
 ```
 
 The script goes through the management API and needs no other dependency than
-Python 3. It takes at most the messages the queue holds when it starts, and
-publishes each of them again on the exchange and with the routing key it first
-had, read in its `x-death` header (the routing key of the dead letter queue,
-`drive.pointers.dead`, is bound to nothing, and the handler routes by key). A
-message with no readable origin, or that the broker does not route, goes back
-to the end of the dead letter queue, with its origin kept in a header.
+Python 3. It works on `stack.dead.letter.drive.pointers` only, and refuses any
+other queue: it publishes again on the exchange `drive` with the routing key
+the message first had (`drive.pointer.batch` or `drive.sharing.describe`), read
+in its `x-death` header, because the handler routes by this key. The routing
+key of the dead letter queue (`drive.pointers.dead`) is bound to nothing, and a
+message published by the default exchange into the queue of the stack would
+have the name of the queue for key. The exchange `drive` must therefore bind no
+queue but the one of the stack to these keys: any other would receive the replay.
+
+It takes at most the messages the queue holds when it starts. A message with no
+readable origin, or that the exchange does not route, goes back to the end of
+the dead letter queue, with its origin kept in a header.
+
+A message is never lost. The management API acknowledges a message when it hands
+it over, so the script writes it in full (body, properties, headers) in the
+backup file before it publishes it. If the publication fails, the message is
+also written in full on the error output, the script goes on with the next ones,
+and its exit code is not 0. `--from-backup FILE` publishes again the messages of
+a backup file, once the cause is fixed. It skips the ones with no readable
+origin, which the run already put back in the dead letter queue.
 
 What it does not do: it does not look at why a message failed, so a message that
 fails for good (a malformed one) goes to the dead letter queue again after its
-retries; it does not run while the stack consumes the queue it fills, and a
-second run takes the messages kept by the first one again; and a message it
-cannot put back is only printed on the error output.
+retries; and it must not run while a consumer takes the queue it fills.
 
 ### Publishers
 
