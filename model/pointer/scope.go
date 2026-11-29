@@ -29,6 +29,8 @@ type placer struct {
 	inst   *instance.Instance
 	drives sharing.DriveRoots
 	shared []string
+	// sharedFiles are the files shared alone
+	sharedFiles map[string]bool
 }
 
 func newPlacer(inst *instance.Instance) (*placer, error) {
@@ -36,11 +38,11 @@ func newPlacer(inst *instance.Instance) (*placer, error) {
 	if err != nil {
 		return nil, err
 	}
-	shared, err := sharing.FolderSharingRoots(inst)
+	shared, sharedFiles, err := sharing.ClassicSharingRoots(inst)
 	if err != nil {
 		return nil, err
 	}
-	return &placer{inst: inst, drives: drives, shared: shared}, nil
+	return &placer{inst: inst, drives: drives, shared: shared, sharedFiles: sharedFiles}, nil
 }
 
 func under(root, p string) bool {
@@ -50,6 +52,9 @@ func under(root, p string) bool {
 // where returns the place of a file. A failure to read it is returned, other
 // than a missing folder.
 func (p *placer) where(f *vfs.FileDoc) (place, error) {
+	if p.sharedFiles[f.ID()] {
+		return placeShared, nil
+	}
 	at := f.RestorePath
 	if f.Trashed {
 		if at == "" {
