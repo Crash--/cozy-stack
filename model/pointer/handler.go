@@ -173,7 +173,9 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 			return applyFallback(b, it)
 		}
 	}
-	mu := config.Lock().ReadWrite(inst, "pointers/"+it.ExternalID)
+	// One lock per instance: the locks are never freed in memory, and one per
+	// document would grow with the pointers the night touches
+	mu := config.Lock().ReadWrite(inst, "pointers")
 	if err := mu.Lock(); err != nil {
 		return "", err
 	}
