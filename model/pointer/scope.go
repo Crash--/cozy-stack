@@ -1,0 +1,104 @@
+package pointer
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/cozy/cozy-stack/model/instance"
+	"github.com/cozy/cozy-stack/model/sharing"
+	"github.com/cozy/cozy-stack/model/vfs"
+)
+
+type place int
+
+const (
+	placePersonal place = iota
+	// placeDrive: in the tree of a shared drive the instance owns, or going
+	// back to it from the trash.
+	placeDrive
+	// placeShared: in a folder of a sharing that is not a drive, owned or
+	// received: the file is a replica the other members hold too.
+	placeShared
+	// placeLost: in the trash with no restore path (a file of a folder put in
+	// the trash), or its folder is gone.
+	placeLost
+)
+
+// placer tells where the files of an instance are: the roots are read once.
+type placer struct {
+	inst   *instance.Instance
+	drives sharing.DriveRoots
+	shared []string
+}
+
+func newPlacer(inst *instance.Instance) (*placer, error) {
+	drives, err := sharing.DriveRootsOf(inst)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := sharing.FolderSharingRoots(inst)
+	if err != nil {
+		return nil, err
+	}
+	return &placer{inst: inst, drives: drives, shared: shared}, nil
+}
+
+func under(root, p string) bool {
+	return p == root || strings.HasPrefix(p, root+"/")
+}
+
+// where returns the place of a file. A failure to read it is returned, other
+// than a missing folder.
+func (p *placer) where(f *vfs.FileDoc) (place, error) {
+	at := f.RestorePath
+	if f.Trashed {
+		if at == "" {
+			return placeLost, nil
+		}
+	} else {
+		if len(p.drives) == 0 && len(p.shared) == 0 {
+			return placePersonal, nil
+		}
+		var err error
+		at, err = f.Path(vfs.NewCouchdbIndexer(p.inst))
+		if errors.Is(err, vfs.ErrParentDoesNotExist) {
+			return placeLost, nil
+		}
+		if err != nil {
+			return placePersonal, err
+		}
+	}
+	for _, root := range p.drives {
+		if under(root, at) {
+			return placeDrive, nil
+		}
+	}
+	for _, root := range p.shared {
+		if under(root, at) {
+			return placeShared, nil
+		}
+	}
+	return placePersonal, nil
+}
+
+// outOfScope tells if a sync leaves the file alone: it is not a personal
+// file of the instance.
+func (p *placer) outOfScope(f *vfs.FileDoc) (bool, error) {
+	at, err := p.where(f)
+	return at != placePersonal, err
+}
+
+// isIn tells if a lookup in the trees of the drives (inDrive) or among the
+// personal pointers finds the file there. A pointer in the trash with no
+// place, or with no folder, is personal for a lookup: the one made for the
+// document is that one.
+func (p *placer) isIn(f *vfs.FileDoc, inDrive bool) (bool, error) {
+	at, err := p.where(f)
+	if err != nil {
+		return false, err
+	}
+	if inDrive {
+		return at == placeDrive, nil
+	}
+	return at == placePersonal || at == placeLost, nil
+}

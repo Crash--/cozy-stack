@@ -338,16 +338,16 @@ func findInScope(inst *instance.Instance, externalID string, inDrive bool) (*vfs
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
-	roots, err := sharing.DriveRootsOf(inst)
+	where, err := newPlacer(inst)
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range candidates {
-		in, err := inDriveTree(inst, roots, f)
+		in, err := where.isIn(f, inDrive)
 		if err != nil {
 			return nil, err
 		}
-		if in == inDrive {
+		if in {
 			return f, nil
 		}
 	}

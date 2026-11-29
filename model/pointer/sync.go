@@ -26,7 +26,7 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 	if err != nil {
 		return "", err
 	}
-	roots, err := sharing.DriveRootsOf(inst)
+	where, err := newPlacer(inst)
 	if err != nil {
 		return "", err
 	}
@@ -37,7 +37,7 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 		if f.Mime != b.Mime || isUnhandledCopy(f) {
 			continue
 		}
-		out, err := outOfScope(inst, roots, f)
+		out, err := where.outOfScope(f)
 		if err != nil {
 			// A file whose place is unknown could be in a drive: nothing is removed
 			return "", err
@@ -96,46 +96,6 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 		}
 	}
 	return Done, transient
-}
-
-// outOfScope tells if a sync leaves the file alone: it is in the tree of a
-// shared drive the instance owns, or was before going to the trash, or it is
-// in the trash with no place to tell (a file of a folder put in the trash
-// keeps no restore path), or its folder is gone. Any other failure to read
-// its place is returned.
-func outOfScope(inst *instance.Instance, roots sharing.DriveRoots, f *vfs.FileDoc) (bool, error) {
-	if !f.Trashed {
-		sid, err := roots.Holding(inst, f)
-		if errors.Is(err, vfs.ErrParentDoesNotExist) {
-			return true, nil
-		}
-		return sid != "", err
-	}
-	return f.RestorePath == "" || restoresInDrive(roots, f), nil
-}
-
-// restoresInDrive tells if a file in the trash goes back to the tree of a drive.
-func restoresInDrive(roots sharing.DriveRoots, f *vfs.FileDoc) bool {
-	for _, root := range roots {
-		if f.RestorePath == root || strings.HasPrefix(f.RestorePath, root+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-// inDriveTree tells if the file is in the tree of a shared drive the instance
-// owns, or was before going to the trash. A file whose folder is gone is in
-// none.
-func inDriveTree(inst *instance.Instance, roots sharing.DriveRoots, f *vfs.FileDoc) (bool, error) {
-	if f.Trashed {
-		return restoresInDrive(roots, f), nil
-	}
-	sid, err := roots.Holding(inst, f)
-	if errors.Is(err, vfs.ErrParentDoesNotExist) {
-		return false, nil
-	}
-	return sid != "", err
 }
 
 // changedSince tells if the file was made or changed, by a person or a client
