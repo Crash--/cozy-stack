@@ -275,6 +275,8 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 		return
 	}
 	switch {
+	case olddoc == nil && newdoc.MovedFrom() != nil:
+		// The source, destroyed, tells the move
 	case olddoc == nil:
 		if from := newdoc.CopiedFrom(); from != nil {
 			emit(db, FileCopied, fileData(db, newdoc, from))

@@ -68,6 +68,7 @@ type FileDoc struct {
 	// instance. Never stored.
 	copiedFrom *FileRef
 	movedTo    *FileRef
+	movedFrom  *FileRef
 
 	// NOTE: Do not forget to propagate changes made to this structure to the
 	// structure DirOrFileDoc in model/vfs/vfs.go and client/files.go.
@@ -88,6 +89,13 @@ func (f *FileDoc) MarkCopyOf(ref FileRef) { f.copiedFrom = &ref }
 // MarkMovedTo records that destroying this file ends its move to another
 // instance, where it lives as ref.
 func (f *FileDoc) MarkMovedTo(ref FileRef) { f.movedTo = &ref }
+
+// MarkMovedFrom records that this new file is the arrival of a move from
+// another instance, whose source tells the move: the creation is no event.
+func (f *FileDoc) MarkMovedFrom(ref FileRef) { f.movedFrom = &ref }
+
+// MovedFrom returns where this new file has been moved from, if marked.
+func (f *FileDoc) MovedFrom() *FileRef { return f.movedFrom }
 
 // CopiedFrom returns the file this one is a copy of, if marked.
 func (f *FileDoc) CopiedFrom() *FileRef { return f.copiedFrom }

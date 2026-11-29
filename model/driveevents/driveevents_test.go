@@ -121,6 +121,17 @@ func TestNobodyActsOnAnOrganizationInstance(t *testing.T) {
 	assert.Nil(t, actorOfInstance(&instance.Instance{Domain: "bob.example.net", OrgID: "acme"}))
 }
 
+func TestTheArrivalOfAMovedPointerIsNoCreation(t *testing.T) {
+	var got []string
+	emit = func(_ prefixer.Prefixer, eventType string, _ any) { got = append(got, eventType) }
+	t.Cleanup(func() { emit = Emit })
+	db := prefixer.NewPrefixer(0, "alice.example", "alice")
+	arrival := &vfs.FileDoc{DocID: "f2", DocName: "a.docs-note", DirID: "d1", Metadata: vfs.Metadata{ExternalIDKey: "doc-1"}}
+	arrival.MarkMovedFrom(vfs.FileRef{ID: "f1", Instance: "bob.example"})
+	fileChanged(db, nil, arrival)
+	assert.Empty(t, got)
+}
+
 func TestMetadataChangedWithStructuredValues(t *testing.T) {
 	old := vfs.Metadata{ExternalIDKey: []any{"a"}, ExternalRoleKey: map[string]any{"r": 1}}
 	same := vfs.Metadata{ExternalIDKey: []any{"a"}, ExternalRoleKey: map[string]any{"r": 1}}
