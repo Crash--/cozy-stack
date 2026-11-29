@@ -96,7 +96,9 @@ func (s *Sharing) emitPointersInNewDrive(inst *instance.Instance) {
 			before[sid] = path
 		}
 	}
-	driveevents.EmitDriveChanges(inst, root, root.Fullpath, before, after)
+	if err := driveevents.EmitDriveChanges(inst, root, root.Fullpath, before, after); err != nil {
+		inst.Logger().WithNamespace("sharing").Errorf("Cannot tell the pointers of the new drive %s: %s", s.SID, err)
+	}
 }
 
 // EmitMembers publishes a sharing.member.updated event for every recipient of

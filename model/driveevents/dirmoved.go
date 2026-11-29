@@ -1,11 +1,14 @@
 package driveevents
 
 import (
+	"os"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/cozy/cozy-stack/model/job"
 	"github.com/cozy/cozy-stack/model/vfs"
+	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/couchdb/mango"
@@ -31,49 +34,111 @@ func driveAt(roots map[string]string, p string) string {
 	return found
 }
 
+// DirMovedWorkerType is the type of the jobs that tell the pointers of a folder
+// that changed drive, when this could not be done at the move.
+const DirMovedWorkerType = "drive-dir-moved"
+
+func init() {
+	job.AddWorker(&job.WorkerConfig{
+		WorkerType:   DirMovedWorkerType,
+		Concurrency:  1,
+		MaxExecCount: 10,
+		RetryDelay:   5 * time.Second,
+		Reserved:     true,
+		Timeout:      time.Minute,
+		WorkerFunc:   workDirMoved,
+	})
+}
+
+type dirMoved struct {
+	DirID   string `json:"dir_id"`
+	OldPath string `json:"old_path"`
+	NewPath string `json:"new_path"`
+}
+
 func dirChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.DirDoc) {
 	if DriveRoots == nil {
 		return
 	}
-	after, err := DriveRoots(db)
-	if err != nil {
-		logger.WithDomain(db.DomainName()).WithNamespace("drive-events").
-			Errorf("Cannot read the drives to tell the pointers of %s: %s", newdoc.DocID, err)
+	err := emitDirMoved(db, olddoc.Fullpath, newdoc)
+	if err == nil {
 		return
 	}
-	if len(after) == 0 {
+	// The move is done and cannot be undone: the job system gives the retries
+	logger.WithDomain(db.DomainName()).WithNamespace("drive-events").
+		Errorf("Cannot tell the pointers of %s now, it will be retried: %s", newdoc.DocID, err)
+	sys := job.SystemUnsafe()
+	if sys == nil || !config.GetConfig().RabbitMQ.Enabled {
 		return
+	}
+	msg, err := job.NewMessage(dirMoved{DirID: newdoc.DocID, OldPath: olddoc.Fullpath, NewPath: newdoc.Fullpath})
+	if err == nil {
+		_, err = sys.PushJob(db, &job.JobRequest{WorkerType: DirMovedWorkerType, Message: msg})
+	}
+	if err != nil {
+		logger.WithDomain(db.DomainName()).WithNamespace("drive-events").
+			Errorf("Cannot retry the pointers of %s: %s", newdoc.DocID, err)
+	}
+}
+
+// emitDirMoved tells the pointers below a folder that was at oldPath, and is
+// now at the path of dir.
+func emitDirMoved(db prefixer.Prefixer, oldPath string, dir *vfs.DirDoc) error {
+	after, err := DriveRoots(db)
+	if err != nil {
+		return err
+	}
+	if len(after) == 0 {
+		return nil
 	}
 	// The roots are read after the move: a drive rooted in the moved folder
 	// was under its old path
 	before := make(map[string]string, len(after))
 	for sid, root := range after {
 		switch {
-		case root == newdoc.Fullpath:
-			before[sid] = olddoc.Fullpath
-		case strings.HasPrefix(root, newdoc.Fullpath+"/"):
-			before[sid] = olddoc.Fullpath + root[len(newdoc.Fullpath):]
+		case root == dir.Fullpath:
+			before[sid] = oldPath
+		case strings.HasPrefix(root, dir.Fullpath+"/"):
+			before[sid] = oldPath + root[len(dir.Fullpath):]
 		default:
 			before[sid] = root
 		}
 	}
-	EmitDriveChanges(db, newdoc, olddoc.Fullpath, before, after)
+	return EmitDriveChanges(db, dir, oldPath, before, after)
+}
+
+func workDirMoved(ctx *job.TaskContext) error {
+	var msg dirMoved
+	if err := ctx.UnmarshalMessage(&msg); err != nil {
+		return err
+	}
+	dir, err := vfs.NewCouchdbIndexer(ctx.Instance).DirByID(msg.DirID)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	// Moved again since: that move told its own
+	if dir.Fullpath != msg.NewPath || DriveRoots == nil {
+		return nil
+	}
+	return emitDirMoved(ctx.Instance, msg.OldPath, dir)
 }
 
 // EmitDriveChanges tells, with a file.moved per pointer, that the pointers
 // below the folder are not in the same drive as before: the folder was at
 // oldPath, and the roots of the drives were those of before. It writes
 // cozyMetadata.updatedAt of each of these pointers, so that a sync read before
-// does not take them for the copies of nobody.
-func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, before, after map[string]string) {
+// does not take them for the copies of nobody. A failure before the write is
+// returned, and nothing was told: the caller can do it again.
+func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, before, after map[string]string) error {
 	if driveAt(before, oldPath+"/x") == driveAt(after, dir.Fullpath+"/x") {
-		return
+		return nil
 	}
-	log := logger.WithDomain(db.DomainName()).WithNamespace("drive-events")
 	pointers, dirs, err := pointersBelow(db, dir)
 	if err != nil {
-		log.Errorf("Cannot list the pointers below %s: %s", dir.DocID, err)
-		return
+		return err
 	}
 	type moved struct {
 		file *vfs.FileDoc
@@ -104,11 +169,10 @@ func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, bef
 		newdocs = append(newdocs, updated)
 	}
 	if len(changed) == 0 {
-		return
+		return nil
 	}
 	if err := couchdb.BulkUpdateDocs(db, consts.Files, newdocs, olddocs); err != nil {
-		log.Errorf("Cannot write the pointers below %s: %s", dir.DocID, err)
-		return
+		return err
 	}
 	names := map[string]string{}
 	for _, m := range changed {
@@ -120,6 +184,7 @@ func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, bef
 		data.DriveName = names[m.to]
 		emit(db, FileMoved, data)
 	}
+	return nil
 }
 
 // pointersBelow returns the pointers of the folder and of its subfolders, and
