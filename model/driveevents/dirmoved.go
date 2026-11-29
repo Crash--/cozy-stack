@@ -153,7 +153,7 @@ func pointersBelow(db prefixer.Prefixer, dir *vfs.DirDoc) ([]*vfs.FileDoc, map[s
 		return nil, nil, err
 	}
 	var files []*vfs.FileDoc
-	req := &couchdb.FindRequest{UseIndex: "by-external-id", Selector: mango.Exists("metadata.externalId"), Limit: 10000}
+	req := &couchdb.FindRequest{UseIndex: "by-external-id", Selector: mango.And(mango.Equal("type", consts.FileType), mango.Exists("metadata.externalId")), Limit: 10000}
 	if err := couchdb.FindDocs(db, consts.Files, req, &files); err != nil {
 		return nil, nil, err
 	}

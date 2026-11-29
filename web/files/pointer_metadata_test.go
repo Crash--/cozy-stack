@@ -126,6 +126,34 @@ func TestAClientCannotWriteThePointerMetadata(t *testing.T) {
 		assert.NotContains(t, metadataOf(plain), vfs.MetadataExternalID)
 	})
 
+	t.Run("AFolderCarriesNoPointerKeys", func(t *testing.T) {
+		secret := e.POST("/files/upload/metadata").WithHeader("Content-Type", "application/json").WithHeader("Authorization", "Bearer "+token).
+			WithBytes([]byte(`{"data":{"type":"io.cozy.files.metadata","attributes":` + forged + `}}`)).
+			Expect().Status(201).JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object().Path("$.data.id").String().NotEmpty().Raw()
+		dirID := e.POST("/files/").WithQuery("Name", "forged-dir").WithQuery("Type", "directory").WithQuery("MetadataID", secret).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(201).JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object().Path("$.data.id").String().NotEmpty().Raw()
+		dirMetadata := func() vfs.Metadata {
+			t.Helper()
+			d, err := inst.VFS().DirByID(dirID)
+			require.NoError(t, err)
+			return d.Metadata
+		}
+		meta := dirMetadata()
+		assert.Equal(t, "yes", meta["kept"])
+		assert.NotContains(t, meta, "externalId")
+		assert.NotContains(t, meta, "externalCopyOf")
+
+		patch(dirID, forged)
+		meta = dirMetadata()
+		assert.Equal(t, "yes", meta["kept"])
+		for _, key := range []string{"externalId", "externalRole", "externalAsOf", "externalCopyOf"} {
+			assert.NotContains(t, meta, key)
+		}
+	})
+
 	t.Run("ThePersonCopyOfARealPointerIsMarked", func(t *testing.T) {
 		id := pointer("copied.txt")
 		copyID := e.POST("/files/"+id+"/copy").WithHeader("Authorization", "Bearer "+token).

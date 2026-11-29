@@ -308,6 +308,7 @@ func createDirHandler(c echo.Context, fs vfs.VFS, sharedDrive *sharing.Sharing) 
 			}
 		}
 	}
+	doc.Metadata.DropPointerKeys()
 
 	doc.CozyMetadata, _ = CozyMetadataFromClaims(c, false)
 
@@ -851,6 +852,7 @@ func applyPatch(c echo.Context, fs vfs.VFS, patch *docPatch) (err error) {
 		if dir != nil {
 			oldDirName := dir.DocName
 			UpdateDirCozyMetadata(c, dir)
+			ProtectPointerKeys(&patch.DocPatch, nil)
 			dir, err = vfs.ModifyDirMetadata(fs, dir, &patch.DocPatch)
 			if err == nil && patch.Name != nil && oldDirName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), dir.ReferencedBy, dir.DocName)
@@ -858,7 +860,7 @@ func applyPatch(c echo.Context, fs vfs.VFS, patch *docPatch) (err error) {
 		} else {
 			oldFileName := file.DocName
 			UpdateFileCozyMetadata(c, file, false)
-			ProtectPointerKeys(&patch.DocPatch, file)
+			ProtectPointerKeys(&patch.DocPatch, file.Metadata)
 			file, err = vfs.ModifyFileMetadata(fs, file, &patch.DocPatch)
 			if err == nil && patch.Name != nil && oldFileName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), file.ReferencedBy, file.DocName)
@@ -919,6 +921,7 @@ func applyPatches(c echo.Context, fs vfs.VFS, patches []*docPatch) (errors []*js
 		} else if dir != nil {
 			oldDirName := dir.DocName
 			UpdateDirCozyMetadata(c, dir)
+			ProtectPointerKeys(&patch.DocPatch, nil)
 			dir, errp = vfs.ModifyDirMetadata(fs, dir, &patch.DocPatch)
 			if errp == nil && patch.Name != nil && oldDirName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), dir.ReferencedBy, dir.DocName)
@@ -926,7 +929,7 @@ func applyPatches(c echo.Context, fs vfs.VFS, patches []*docPatch) (errors []*js
 		} else if file != nil {
 			oldFileName := file.DocName
 			UpdateFileCozyMetadata(c, file, false)
-			ProtectPointerKeys(&patch.DocPatch, file)
+			ProtectPointerKeys(&patch.DocPatch, file.Metadata)
 			file, errp = vfs.ModifyFileMetadata(fs, file, &patch.DocPatch)
 			if errp == nil && patch.Name != nil && oldFileName != *patch.Name {
 				sharing.UpdateSharingDescriptionIfNeeded(middlewares.GetInstance(c), file.ReferencedBy, file.DocName)
@@ -2575,10 +2578,11 @@ func FileDocFromReq(c echo.Context, name, dirID string) (*vfs.FileDoc, error) {
 	return doc, nil
 }
 
-// ProtectPointerKeys keeps a patch of a file from writing the metadata that
-// make it a pointer: the patch replaces the metadata, so the keys of the file
-// are put back, and those the client sends are dropped.
-func ProtectPointerKeys(patch *vfs.DocPatch, file *vfs.FileDoc) {
+// ProtectPointerKeys keeps a patch from writing the metadata that make a file
+// a pointer: the patch replaces the metadata, so the keys of the file (old) are
+// put back, and those the client sends are dropped. A folder is no pointer: its
+// old metadata is nil.
+func ProtectPointerKeys(patch *vfs.DocPatch, old vfs.Metadata) {
 	if patch.Metadata == nil {
 		return
 	}
@@ -2587,7 +2591,7 @@ func ProtectPointerKeys(patch *vfs.DocPatch, file *vfs.FileDoc) {
 		protected[k] = v
 	}
 	protected.DropPointerKeys()
-	protected = protected.KeepPointerKeysOf(file.Metadata)
+	protected = protected.KeepPointerKeysOf(old)
 	patch.Metadata = &protected
 }
 

@@ -348,16 +348,25 @@ func find(inst *instance.Instance, mime string, fileID, externalID string, at pl
 		}
 		return nil, nil
 	}
-	return findInScope(inst, externalID, at)
+	return findInScope(inst, mime, externalID, at)
 }
 
 // findInScope returns the pointer of a document at a place: an instance holds
 // the pointer of a document in a drive it owns, in the folder of a sharing, and
 // the personal one.
-func findInScope(inst *instance.Instance, externalID string, at place) (*vfs.FileDoc, error) {
-	candidates, err := findAll(inst, externalID)
-	if err != nil || len(candidates) == 0 {
+func findInScope(inst *instance.Instance, mime, externalID string, at place) (*vfs.FileDoc, error) {
+	all, err := findAll(inst, externalID)
+	if err != nil || len(all) == 0 {
 		return nil, err
+	}
+	var candidates []*vfs.FileDoc
+	for _, f := range all {
+		if f.Mime == mime {
+			candidates = append(candidates, f)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
 	}
 	where, err := newPlacer(inst)
 	if err != nil {
@@ -396,7 +405,7 @@ func findAll(inst *instance.Instance, externalID string) ([]*vfs.FileDoc, error)
 		return nil, nil
 	}
 	// shortcut: a source with more than 100 unhandled copies on one instance may be missed; a mango filter on the mark would lift it
-	files, err := findPointers(inst, mango.Equal("metadata.externalId", externalID), 100)
+	files, err := findPointers(inst, mango.And(mango.Equal("type", consts.FileType), mango.Equal("metadata.externalId", externalID)), 100)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +427,7 @@ func isUnhandledCopy(f *vfs.FileDoc) bool {
 
 // List returns every pointer of the instance.
 func List(inst *instance.Instance) ([]*vfs.FileDoc, error) {
-	return findPointers(inst, mango.Exists("metadata.externalId"), 10000)
+	return findPointers(inst, mango.And(mango.Equal("type", consts.FileType), mango.Exists("metadata.externalId")), 10000)
 }
 
 // indexedDBs are the instances whose index by externalId this process has

@@ -937,6 +937,8 @@ func copySafeFieldsToDir(target map[string]interface{}, dir *vfs.DirDoc) {
 
 	if meta, ok := target["metadata"].(map[string]interface{}); ok {
 		dir.Metadata = vfs.Metadata(meta).RemoveCertifiedMetadata()
+		// A folder is no pointer, whoever sends it
+		dir.Metadata.DropPointerKeys()
 	}
 
 	if meta, ok := target["cozyMetadata"].(map[string]interface{}); ok {

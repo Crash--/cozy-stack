@@ -7,6 +7,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestAFolderTakesNoPointerKeysFromAPeer(t *testing.T) {
+	dir := &vfs.DirDoc{}
+	copySafeFieldsToDir(map[string]interface{}{"metadata": map[string]interface{}{"externalId": "forged", "externalCopyOf": "x", "other": "kept"}}, dir)
+	assert.NotContains(t, dir.Metadata, "externalId")
+	assert.NotContains(t, dir.Metadata, "externalCopyOf")
+	assert.Equal(t, "kept", dir.Metadata["other"])
+}
+
 func TestAPeerCannotWritePointerMetadataInAnOriginal(t *testing.T) {
 	sent := &vfs.FileDoc{Metadata: vfs.Metadata{
 		"externalId": "forged", "externalRole": "owner", "externalAsOf": "2030-01-01T00:00:00Z", "externalCopyOf": "x", "other": "kept",
