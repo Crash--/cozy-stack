@@ -2,11 +2,13 @@ package pointer
 
 import (
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
+	"github.com/cozy/cozy-stack/pkg/consts"
 )
 
 type place int
@@ -22,6 +24,9 @@ const (
 	// placeLost: in the trash with no restore path (a file of a folder put in
 	// the trash), or its folder is gone.
 	placeLost
+	// placeUnknown: a file in the trash whose place cannot be told, on an
+	// instance that owns a drive.
+	placeUnknown
 )
 
 // placer tells where the files of an instance are: the roots are read once.
@@ -102,7 +107,7 @@ func (p *placer) outOfScope(f *vfs.FileDoc) (bool, error) {
 // trash with no place, or with no folder, is personal for a lookup: the one
 // made for the document is that one.
 func (p *placer) isIn(f *vfs.FileDoc, want place) (bool, error) {
-	at, err := p.where(f)
+	at, err := p.lookupWhere(f)
 	if err != nil {
 		return false, err
 	}
@@ -110,4 +115,35 @@ func (p *placer) isIn(f *vfs.FileDoc, want place) (bool, error) {
 		return at == placePersonal || at == placeLost, nil
 	}
 	return at == want, nil
+}
+
+// lookupWhere is where for a lookup: a file of a folder put in the trash keeps
+// no restore path, but the folder has one. A lookup follows the folders up to
+// it, and finds the place the file was at.
+func (p *placer) lookupWhere(f *vfs.FileDoc) (place, error) {
+	at, err := p.where(f)
+	if err != nil || at != placeLost || !f.Trashed || f.RestorePath != "" {
+		return at, err
+	}
+	index := vfs.NewCouchdbIndexer(p.inst)
+	id := f.DirID
+	for i := 0; i < 128 && id != consts.TrashDirID && id != consts.RootDirID; i++ {
+		dir, err := index.DirByID(id)
+		if err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			return placeUnknown, err
+		}
+		if dir.RestorePath != "" {
+			return p.ofPath(dir.RestorePath), nil
+		}
+		id = dir.DirID
+	}
+	// The place cannot be told: with a drive on the instance, the file may be
+	// its own, and no personal command may touch it
+	if len(p.drives) > 0 {
+		return placeUnknown, nil
+	}
+	return placeLost, nil
 }

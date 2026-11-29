@@ -84,7 +84,7 @@ func staleByMark(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc,
 		if err != nil {
 			return false, err
 		}
-		found, err := where.where(file)
+		found, err := where.lookupWhere(file)
 		return found == placePersonal || found == placeLost, err
 	}
 	return at == placePersonal, nil
