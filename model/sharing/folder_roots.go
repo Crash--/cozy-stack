@@ -9,9 +9,9 @@ import (
 )
 
 // ClassicSharingRoots returns the paths of the folders and the ids of the
-// single files at the root of an active sharing of the instance that is not a
-// drive, whether the instance owns it or receives it: the files below the
-// folders, and the shared files, are replicated with the other members.
+// single files at the root of an active sharing that the instance receives and
+// that is not a drive: the files below the folders, and the shared files, are
+// replicas of the files of the owner. The originals of the owner are its own.
 func ClassicSharingRoots(inst *instance.Instance) ([]string, map[string]bool, error) {
 	req := &couchdb.ViewRequest{
 		StartKey:    []string{consts.Sharings},
@@ -56,7 +56,7 @@ func ClassicSharingRoots(inst *instance.Instance) ([]string, map[string]bool, er
 	var roots []string
 	files := map[string]bool{}
 	for _, s := range sharings {
-		if s == nil || !s.Active || s.Drive {
+		if s == nil || !s.Active || s.Drive || s.Owner {
 			continue
 		}
 		roots = append(roots, pathsBySharing[s.SID]...)

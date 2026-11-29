@@ -687,8 +687,8 @@ on any instances, by batches of at most 200 items:
 - `sync` brings the pointers of a `scope` of an instance to a `wanted` state,
   without the service reading them. The only scope is `personal`: the pointers
   of `mime` on the instance, outside the shared drives it owns and outside the
-  folders of the other sharings it owns or receives (the files below them are
-  replicas, with the `externalId` of their source). A pointer in the trash
+  folders and files of the other sharings it receives (they are replicas, with
+  the `externalId` of their source; its own originals stay in the scope). A pointer in the trash
   with no restore path, or whose folder is gone, is left alone too. Each wanted
   pointer (`externalId`, `name`, `role`, `onlyIfExists`, `trashed`) is ensured,
   every other pointer of the scope is removed, and so is a second file for the
