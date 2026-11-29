@@ -107,7 +107,7 @@ func (h *Handler) Handle(_ context.Context, d amqp.Delivery) error {
 // permanentVFSErrors are the answers of the VFS that a redelivery cannot change.
 var permanentVFSErrors = []error{
 	vfs.ErrParentDoesNotExist, vfs.ErrParentInTrash, vfs.ErrForbiddenDocMove,
-	vfs.ErrIllegalFilename, vfs.ErrIllegalPath, vfs.ErrFileInTrash,
+	vfs.ErrIllegalFilename, vfs.ErrIllegalPath, vfs.ErrFileInTrash, os.ErrExist,
 }
 
 // Apply applies one item, under a lock on its document on its instance. An
@@ -482,15 +482,21 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	// The asOf is written even when nothing else changes: an older command
 	// arriving later must find it
 	patch.Metadata = &merged
-	if !file.Trashed && file.DocName != it.Name {
-		name := uniqueName(fs, file.DirID, it.Name)
+	moves := !file.Trashed && it.DirID != "" && file.DirID != it.DirID
+	if moves {
+		dirID := it.DirID
+		patch.DirID = &dirID
+	}
+	if !file.Trashed && (file.DocName != it.Name || moves) {
+		// The name is taken in the folder the file ends in
+		target := file.DirID
+		if moves {
+			target = it.DirID
+		}
+		name := uniqueName(fs, target, it.Name)
 		if name != file.DocName {
 			patch.Name = &name
 		}
-	}
-	if !file.Trashed && it.DirID != "" && file.DirID != it.DirID {
-		dirID := it.DirID
-		patch.DirID = &dirID
 	}
 	now := time.Now()
 	patch.UpdatedAt = &now
@@ -510,22 +516,15 @@ func writeAsOf(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) e
 	return err
 }
 
-// uniqueName suffixes the name when another file of the folder has it, as Drive
-// does: "A (2).docs-note".
+// uniqueName suffixes the name when a file or a folder of the folder has it, as
+// Drive does: "A (2).docs-note".
 func uniqueName(fs vfs.VFS, dirID, name string) string {
-	dir, err := fs.DirByID(dirID)
-	if err != nil {
-		return name
-	}
 	ext := path.Ext(name)
 	base := name[:len(name)-len(ext)]
 	candidate := name
 	for i := 2; i < 100; i++ {
-		_, err := fs.FileByPath(path.Join(dir.Fullpath, candidate))
-		if os.IsNotExist(err) {
-			return candidate
-		}
-		if err != nil {
+		exists, err := fs.GetIndexer().DirChildExists(dirID, candidate)
+		if err != nil || !exists {
 			return candidate
 		}
 		candidate = fmt.Sprintf("%s (%d)%s", base, i, ext)
