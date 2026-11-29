@@ -248,6 +248,35 @@ rabbitmq:
 - If queue-level `dlx_name`/`dlq_name` are not specified, exchange-level defaults are used.
 - Messages that exceed the `delivery_limit` or are rejected will be sent to the DLX and routed to the DLQ.
 
+#### Replaying a dead letter queue
+
+A failure of CouchDB or Redis that lasts a few seconds can send a whole series of
+messages to a dead letter queue, since a failed message is rejected and comes back at
+once until the `delivery_limit` of its queue. For the commands of the pointers
+(`stack.dead.letter.drive.pointers`), the sync of the night repairs the personal
+pointers, but not the commands on the pointers of a drive, nor `drive.sharing.describe`:
+replay the queue once the failure is over.
+
+```sh
+export RABBITMQ_API=http://rabbitmq:15672 RABBITMQ_USER=… RABBITMQ_PASSWORD=…
+scripts/replay-dead-letters.py --dry-run stack.dead.letter.drive.pointers   # the origins, no change
+scripts/replay-dead-letters.py stack.dead.letter.drive.pointers
+```
+
+The script goes through the management API and needs no other dependency than
+Python 3. It takes at most the messages the queue holds when it starts, and
+publishes each of them again on the exchange and with the routing key it first
+had, read in its `x-death` header (the routing key of the dead letter queue,
+`drive.pointers.dead`, is bound to nothing, and the handler routes by key). A
+message with no readable origin, or that the broker does not route, goes back
+to the end of the dead letter queue, with its origin kept in a header.
+
+What it does not do: it does not look at why a message failed, so a message that
+fails for good (a malformed one) goes to the dead letter queue again after its
+retries; it does not run while the stack consumes the queue it fills, and a
+second run takes the messages kept by the first one again; and a message it
+cannot put back is only printed on the error output.
+
 ### Publishers
 
 The Stack also publishes messages to RabbitMQ. Publishers do not declare any
