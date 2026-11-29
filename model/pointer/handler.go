@@ -194,6 +194,9 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 		if file == nil && it.OnlyIfExists {
 			return Gone, nil
 		}
+		if file != nil && it.asOfOnly {
+			return Done, writeAsOf(inst, b, it, file)
+		}
 		// A trash or a restore made since the read wins: its own event follows
 		if file != nil && it.Trashed != nil && *it.Trashed != file.Trashed && !changedSince(file, it.AsOf) {
 			if file, err = trashOrRestore(inst, b, it, file, *it.Trashed); err != nil {
@@ -243,9 +246,19 @@ func applyFallback(b *Batch, it *Item) (Outcome, error) {
 // olderThanApplied tells if asOf is older than the last command applied to
 // the pointer. The writes of a person leave externalAsOf as it is.
 func olderThanApplied(file *vfs.FileDoc, asOf time.Time) bool {
+	applied := appliedAsOf(file)
+	return !applied.IsZero() && asOf.Before(applied)
+}
+
+// appliedAsOf returns the asOf of the last command applied to the pointer, or
+// the zero time.
+func appliedAsOf(file *vfs.FileDoc) time.Time {
 	raw, _ := file.Metadata[ExternalAsOfKey].(string)
 	applied, err := time.Parse(time.RFC3339Nano, raw)
-	return err == nil && asOf.Before(applied)
+	if err != nil {
+		return time.Time{}
+	}
+	return applied
 }
 
 // Ensure creates the pointer of a document, or brings the existing one to the
@@ -482,6 +495,18 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	patch.UpdatedAt = &now
 	markWrite(inst, file, b.App, it.AsOf)
 	return vfs.ModifyFileMetadata(fs, file, patch)
+}
+
+// writeAsOf writes the asOf of the item in the pointer, and nothing else.
+func writeAsOf(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) error {
+	merged := vfs.Metadata{}
+	for k, v := range file.Metadata {
+		merged[k] = v
+	}
+	merged[ExternalAsOfKey] = it.AsOf.UTC().Format(time.RFC3339Nano)
+	markWrite(inst, file, b.App, it.AsOf)
+	_, err := vfs.ModifyFileMetadata(inst.VFS(), file, &vfs.DocPatch{Metadata: &merged})
+	return err
 }
 
 // uniqueName suffixes the name when another file of the folder has it, as Drive

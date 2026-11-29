@@ -68,11 +68,13 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 		if kept == nil && w.OnlyIfExists {
 			continue
 		}
-		// An unchanged pointer is not written: the night would write them all
-		if kept != nil && unchanged(kept, w) {
+		// An unchanged pointer gets its asOf only: an older command that is
+		// redelivered later must find it
+		asOfOnly := kept != nil && unchanged(kept, w)
+		if asOfOnly && !appliedAsOf(kept).Before(it.AsOf) {
 			continue
 		}
-		step := Item{Op: OpEnsure, Instance: it.Instance, ExternalID: w.ExternalID, Name: w.Name, Role: w.Role, OnlyIfExists: w.OnlyIfExists, Trashed: w.Trashed, AsOf: it.AsOf, guarded: true}
+		step := Item{Op: OpEnsure, Instance: it.Instance, ExternalID: w.ExternalID, Name: w.Name, Role: w.Role, OnlyIfExists: w.OnlyIfExists, Trashed: w.Trashed, AsOf: it.AsOf, guarded: true, asOfOnly: asOfOnly}
 		if kept != nil {
 			step.FileID = kept.ID()
 		}

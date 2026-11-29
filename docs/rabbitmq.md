@@ -691,7 +691,9 @@ on any instances, by batches of at most 200 items:
   pointer (`externalId`, `name`, `role`, `onlyIfExists`, `trashed`) is ensured,
   every other pointer of the scope is removed, and so is a second file for the
   same document, all under the `asOf` of the sync. A pointer already at its
-  name (but for a ` (2)` suffix), role and trash state is not written. A
+  name (but for a ` (2)` suffix), role and trash state only gets the `asOf` of
+  the sync in `metadata.externalAsOf`, so that a command read before the sync
+  and redelivered after it is ignored. A
   sync removes nothing, and moves nothing in or out of the trash, that was
   made or changed at or after its `asOf` (`createdAt`, `cozyMetadata.updatedAt`):
   a copy made in Drive meanwhile stays. A pointer in the trash without a
