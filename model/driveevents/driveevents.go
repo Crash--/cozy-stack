@@ -221,13 +221,20 @@ func work(ctx *job.TaskContext) error {
 	return ctx.Publisher.Publish(ctx, rabbitmq.ActivityRequest(ctx.Instance.ContextName, event))
 }
 
-// Emit pushes the job publishing an event. The event id is chosen here, once.
+// Emit pushes the job publishing an event, and logs a failure: the write it
+// tells is done.
 func Emit(db prefixer.Prefixer, eventType string, data any) {
+	_ = Publish(db, eventType, data)
+}
+
+// Publish pushes the job publishing an event, and returns the failure, for a
+// caller that can be redelivered. The event id is chosen here, once.
+func Publish(db prefixer.Prefixer, eventType string, data any) error {
 	log := logger.WithDomain(db.DomainName()).WithNamespace("drive-events")
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Errorf("Cannot emit %s: %s", eventType, err)
-		return
+		return err
 	}
 	msg, err := job.NewMessage(rabbitmq.CloudEvent{
 		ID:   id.String(),
@@ -237,7 +244,7 @@ func Emit(db prefixer.Prefixer, eventType string, data any) {
 	})
 	sys := job.SystemUnsafe()
 	if sys == nil || !config.GetConfig().RabbitMQ.Enabled {
-		return // nowhere to publish
+		return nil // nowhere to publish
 	}
 	if err == nil {
 		_, err = sys.PushJob(db, &job.JobRequest{WorkerType: WorkerType, Message: msg})
@@ -246,9 +253,10 @@ func Emit(db prefixer.Prefixer, eventType string, data any) {
 		// shortcut: the event is lost if the job cannot be pushed right after
 		// the write; an outbox written in the same CouchDB update would not lose it
 		log.Errorf("Cannot emit %s: %s", eventType, err)
-		return
+		return err
 	}
 	log.Infof("Emitted %s %s", eventType, id)
+	return nil
 }
 
 var emit = Emit

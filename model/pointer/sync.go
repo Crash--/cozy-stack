@@ -169,8 +169,7 @@ func describe(body []byte) error {
 		log.WithDomain(inst.Domain).Warnf("describe %s: not a shared drive this instance owns", req.SharingID)
 		return nil
 	}
-	s.EmitDriveState(inst)
-	return nil
+	return s.EmitDriveState(inst)
 }
 
 func describeMalformed(format string, args ...any) error {

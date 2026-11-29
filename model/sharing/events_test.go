@@ -1,12 +1,14 @@
 package sharing
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/cozy/cozy-stack/model/driveevents"
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/pkg/prefixer"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMemberEventsFromTheOwnerOnly(t *testing.T) {
@@ -43,17 +45,21 @@ func TestMemberEventsFromTheOwnerOnly(t *testing.T) {
 func TestDriveStateNamesTheOwnerAndEveryRecipient(t *testing.T) {
 	var state *driveevents.DriveState
 	var eventType string
-	emitEvent = func(_ prefixer.Prefixer, typ string, data any) {
+	var failure error
+	publishEvent = func(_ prefixer.Prefixer, typ string, data any) error {
 		eventType, state = typ, data.(*driveevents.DriveState)
+		return failure
 	}
-	t.Cleanup(func() { emitEvent = driveevents.Emit })
+	t.Cleanup(func() { publishEvent = driveevents.Publish })
 
 	s := &Sharing{SID: "s1", Owner: true, Drive: true, Description: "Team", Members: []Member{
 		{Status: MemberStatusOwner, Instance: "https://acme.example", Email: "acme@example.net"},
 		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
 		{Status: MemberStatusMailNotSent, Instance: "https://carol.example", Email: "carol@example.net", ReadOnly: true},
 	}, Rules: []Rule{{DocType: "io.cozy.files", Values: []string{"root-1"}}}}
-	s.EmitDriveState(&instance.Instance{Domain: "acme.example"})
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}))
+	failure = errors.New("broker down")
+	assert.ErrorIs(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}), failure, "a failed publication is returned, so that the request is delivered again")
 
 	assert.Equal(t, driveevents.DriveStateEvent, eventType)
 	assert.Equal(t, "s1", state.SharingID)

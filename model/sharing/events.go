@@ -44,9 +44,13 @@ func (s *Sharing) emitMember(inst *instance.Instance, eventType string, m *Membe
 // emitEvent is replaced by the tests.
 var emitEvent = driveevents.Emit
 
+// publishEvent is replaced by the tests.
+var publishEvent = driveevents.Publish
+
 // EmitDriveState publishes a sharing.drive.state event: the drive and all its
 // recipients as the owner holds them now, for a consumer that asked for it.
-func (s *Sharing) EmitDriveState(inst *instance.Instance) {
+// The failure to publish is returned: the request can be delivered again.
+func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 	data := &driveevents.DriveState{
 		SharingID: s.SID,
 		Instance:  inst.Domain,
@@ -65,7 +69,7 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) {
 		}
 		data.Members = append(data.Members, driveevents.DriveMember{Member: m.Instance, Email: email, ReadOnly: m.ReadOnly, Status: m.Status})
 	}
-	emitEvent(inst, driveevents.DriveStateEvent, data)
+	return publishEvent(inst, driveevents.DriveStateEvent, data)
 }
 
 // emitPointersInNewDrive tells that the pointers already in the folder of a
