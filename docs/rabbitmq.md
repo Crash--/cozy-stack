@@ -372,7 +372,8 @@ CloudEvents read by other apps, with the event type as routing key and
   `sharing_id`, `instance` (the owner), `name`, `file_ids` (its root), and
   every member in `members` (`member`, `email`, `read_only`, `status`), the
   owner first with the status `owner` (its `email` is the one of the sharing,
-  else the one of the settings of the instance).
+  else the one of the settings of the instance). On an instance of an
+  organisation the owner is the organisation, not a person: it is left out.
 
 ### Handlers
 

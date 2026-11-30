@@ -73,3 +73,23 @@ func TestDriveStateNamesTheOwnerAndEveryRecipient(t *testing.T) {
 		{Member: "https://carol.example", Email: "carol@example.net", ReadOnly: true, Status: MemberStatusMailNotSent},
 	}, state.Members)
 }
+
+// The owner of a drive of an organisation is the organisation, not a person:
+// it is no member of the drive for a consumer
+func TestDriveStateOfAnOrganisationLeavesTheOrganisationOut(t *testing.T) {
+	var state *driveevents.DriveState
+	publishEvent = func(_ prefixer.Prefixer, _ string, data any) error {
+		state = data.(*driveevents.DriveState)
+		return nil
+	}
+	t.Cleanup(func() { publishEvent = driveevents.Publish })
+
+	s := &Sharing{SID: "s1", Owner: true, Drive: true, Description: "Team", Members: []Member{
+		{Status: MemberStatusOwner, Instance: "https://acme.example", Email: "acme@example.net"},
+		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
+	}}
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example", OrgID: "acme"}))
+	assert.Equal(t, []driveevents.DriveMember{
+		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
+	}, state.Members)
+}

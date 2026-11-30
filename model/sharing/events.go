@@ -63,6 +63,10 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 		data.FileIDs = rule.Values
 	}
 	for i, m := range s.Members {
+		// The owner of a drive of an organisation is the organisation, not a person
+		if i == 0 && inst.IsOrganizationInstance() {
+			continue
+		}
 		email := m.Email
 		if i == 0 && email == "" {
 			email, _ = inst.SettingsEMail()
