@@ -964,9 +964,12 @@ func CreateFileDocCopy(doc *FileDoc, newDirID, copyName string) (*FileDoc, error
 			return nil, err
 		}
 		newdoc.DocName = copyName
-		mime, class := ExtractMimeAndClassFromFilename(copyName)
-		newdoc.Mime = mime
-		newdoc.Class = class
+		// A pointer keeps the mime of the app it points to, whatever its name
+		if pointer, _ := doc.Metadata[MetadataExternalID].(string); pointer == "" {
+			mime, class := ExtractMimeAndClassFromFilename(copyName)
+			newdoc.Mime = mime
+			newdoc.Class = class
+		}
 	}
 	newdoc.CozyMetadata = nil
 	newdoc.InternalID = ""
