@@ -120,7 +120,9 @@ func changedSince(f *vfs.FileDoc, at time.Time) bool {
 	return !last.Before(at)
 }
 
-var takenSuffix = regexp.MustCompile(` \(\d+\)$`)
+// takenSuffix is a suffix uniqueName writes, " (2)" to " (maxSuffix)": any
+// other number is in the name a person gave.
+var takenSuffix = regexp.MustCompile(` \(([2-9]|[1-9][0-9])\)$`)
 
 // unchanged tells if an ensure of w would change nothing in the pointer: the
 // same role, the same place in or out of the trash, and the same name but for

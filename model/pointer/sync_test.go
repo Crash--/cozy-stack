@@ -179,6 +179,20 @@ func TestUnchanged(t *testing.T) {
 	assert.False(t, unchanged(f, Wanted{Name: "Plan.docs-note", Role: "reader", Trashed: &trashed}))
 }
 
+// Only a suffix uniqueName writes is the one of the stack: any other is a
+// name a person gave (fuzz of 30/11, 09)
+func TestUnchangedOnlyTakesTheSuffixesOfUniqueName(t *testing.T) {
+	wanted := Wanted{Name: "A.docs-note", Role: "reader"}
+	for _, name := range []string{"A (2).docs-note", "A (99).docs-note"} {
+		f := &vfs.FileDoc{DocName: name, Metadata: vfs.Metadata{ExternalRoleKey: "reader"}}
+		assert.True(t, unchanged(f, wanted), name)
+	}
+	for _, name := range []string{"A (0).docs-note", "A (1).docs-note", "A (02).docs-note", "A (100).docs-note"} {
+		f := &vfs.FileDoc{DocName: name, Metadata: vfs.Metadata{ExternalRoleKey: "reader"}}
+		assert.False(t, unchanged(f, wanted), name)
+	}
+}
+
 func TestDescribe(t *testing.T) {
 	h := NewHandler(nil)
 	err := h.Handle(context.Background(), amqp.Delivery{RoutingKey: RoutingKeyDescribe, Body: []byte(`{"instance":""}`)})

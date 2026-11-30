@@ -516,13 +516,17 @@ func update(inst *instance.Instance, file *vfs.FileDoc, b *Batch, it *Item, meta
 	return vfs.ModifyFileMetadata(fs, file, patch)
 }
 
+// maxSuffix is the last number uniqueName writes: the suffixes of the stack are
+// " (2)" to " (99)", and only those (see takenSuffix).
+const maxSuffix = 99
+
 // uniqueName suffixes the name when a file or a folder of the folder has it, as
 // Drive does: "A (2).docs-note".
 func uniqueName(fs vfs.VFS, dirID, name string) string {
 	ext := path.Ext(name)
 	base := name[:len(name)-len(ext)]
 	candidate := name
-	for i := 2; i < 100; i++ {
+	for i := 2; i <= maxSuffix; i++ {
 		exists, err := fs.GetIndexer().DirChildExists(dirID, candidate)
 		if err != nil || !exists {
 			return candidate
