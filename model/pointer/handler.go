@@ -151,7 +151,8 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 			// pointer goes to the drive, on its owner, if the member writes to it
 			if owner := sharing.OwnerOfDriveDir(inst, it.DirID); owner != "" && it.Member == "" {
 				redirected := *it
-				redirected.Instance, redirected.Member, redirected.Role = owner, inst.Domain, ""
+				// The fileId names a file of this instance, none of the owner
+				redirected.Instance, redirected.Member, redirected.Role, redirected.FileID = owner, inst.Domain, "", ""
 				if redirected.Fallback == nil {
 					redirected.Fallback = &Fallback{Instance: inst.Domain, Folder: b.Folder}
 				}
@@ -240,7 +241,9 @@ func trashOrRestore(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileD
 // applyFallback applies an ensure to its fallback instance and folder.
 func applyFallback(b *Batch, it *Item) (Outcome, error) {
 	fb := *it
-	fb.Instance, fb.DirID, fb.Member, fb.Scope, fb.Fallback = it.Fallback.Instance, "", "", "", nil
+	// The fileId names a file of the first instance: on the fallback one the
+	// pointer is found by its externalId, else each redelivery would write one more
+	fb.Instance, fb.DirID, fb.Member, fb.Scope, fb.Fallback, fb.FileID = it.Fallback.Instance, "", "", "", nil, ""
 	fbBatch := *b
 	fbBatch.Folder = it.Fallback.Folder
 	return apply(&fbBatch, &fb)
@@ -346,9 +349,9 @@ func find(inst *instance.Instance, mime string, fileID, externalID string, at pl
 		if !os.IsNotExist(err) && !couchdb.IsNotFoundError(err) {
 			return nil, err
 		}
-		// A fileId of another instance (a fallback, a redirection to the owner of
-		// a drive) names no file here: the pointer is found by its externalId,
-		// else each redelivery would write one more
+		// The file the command names is gone: never another pointer of the
+		// document, which a redelivered remove would destroy
+		return nil, nil
 	}
 	return findInScope(inst, mime, externalID, at)
 }
