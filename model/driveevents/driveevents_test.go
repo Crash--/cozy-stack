@@ -56,15 +56,15 @@ func TestFileChanged(t *testing.T) {
 	db := prefixer.NewPrefixer(0, "alice.example", "alice")
 
 	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
-	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
-	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: consts.TrashDirID, Trashed: true, Metadata: meta}
-	moved := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d2", Metadata: meta}
-	renamed := &vfs.FileDoc{DocID: "f1", DocName: "b.docs-note", DirID: "d1", Metadata: meta}
+	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
+	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: consts.TrashDirID, Trashed: true, Mime: pointerMime, Metadata: meta}
+	moved := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d2", Mime: pointerMime, Metadata: meta}
+	renamed := &vfs.FileDoc{DocID: "f1", DocName: "b.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
 	copied, err := vfs.CreateFileDocCopy(file, "", "")
 	require.NoError(t, err)
 	copied.DocID = "f2"
-	created := &vfs.FileDoc{DocID: "f3", DocName: "new.docs-note", DirID: "d1", Metadata: meta}
-	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
+	created := &vfs.FileDoc{DocID: "f3", DocName: "new.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
+	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
 	leaving.MarkMovedTo(vfs.FileRef{ID: "f9", Instance: "bob.example", DirID: "d9", DriveID: "drive-9"})
 	plain := &vfs.FileDoc{DocID: "p1", DocName: "report.pdf", DirID: "d1"}
 	plainRenamed := &vfs.FileDoc{DocID: "p1", DocName: "report2.pdf", DirID: "d1"}
@@ -106,7 +106,7 @@ func TestFileChanged(t *testing.T) {
 	assert.Equal(t, "bob.example", got[7].file.Instance)
 	assert.Equal(t, "d9", got[7].file.DirID)
 	assert.Equal(t, "drive-9", got[7].file.DriveID)
-	assert.Equal(t, &File{ID: "f1", Instance: "alice.example", DirID: "d1", Name: "a.docs-note", Metadata: meta, Actor: alice}, got[7].file.From)
+	assert.Equal(t, &File{ID: "f1", Instance: "alice.example", DirID: "d1", Name: "a.docs-note", Mime: pointerMime, Metadata: meta, Actor: alice}, got[7].file.From)
 	assert.Equal(t, alice, got[7].file.Actor, "the person who moved it, from the instance it left")
 
 	// Moved out of a drive: the event names the drive it left
@@ -129,8 +129,8 @@ func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
 	t.Cleanup(func() { emit = Emit })
 	db := prefixer.NewPrefixer(0, "alice.example", "alice")
 	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
-	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
-	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta, Trashed: true}
+	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
+	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta, Trashed: true}
 	trashed.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
 
 	fileChanged(db, file, trashed)
@@ -142,7 +142,7 @@ func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
 	// A member takes the file to another instance: the move is hers, not the
 	// one of the owner of the instance it left
 	got = nil
-	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
+	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
 	leaving.MarkMovedTo(vfs.FileRef{ID: "f9", Instance: "bob.example", DirID: "d9"})
 	leaving.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
 	fileChanged(db, leaving, nil)
@@ -155,7 +155,7 @@ func TestTheArrivalOfAMovedPointerIsNoCreation(t *testing.T) {
 	emit = func(_ prefixer.Prefixer, eventType string, _ any) { got = append(got, eventType) }
 	t.Cleanup(func() { emit = Emit })
 	db := prefixer.NewPrefixer(0, "alice.example", "alice")
-	arrival := &vfs.FileDoc{DocID: "f2", DocName: "a.docs-note", DirID: "d1", Metadata: vfs.Metadata{ExternalIDKey: "doc-1"}}
+	arrival := &vfs.FileDoc{DocID: "f2", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: vfs.Metadata{ExternalIDKey: "doc-1"}}
 	arrival.MarkMovedFrom(vfs.FileRef{ID: "f1", Instance: "bob.example"})
 	fileChanged(db, nil, arrival)
 	assert.Empty(t, got)
@@ -183,6 +183,26 @@ func TestWrittenBy(t *testing.T) {
 	// A client that names no app: the latest entry is older than the write
 	assert.Equal(t, "", writtenBy(doc, now.Add(time.Minute)))
 	assert.Equal(t, "", writtenBy(&vfs.FileDoc{}, now))
+}
+
+const pointerMime = "application/vnd.twake.docs"
+
+// A file is a pointer only with the mime of a pointer (fuzz of 30/11, 03)
+func TestOnlyADeclaredPointerMimeMakesAPointer(t *testing.T) {
+	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
+	pointer := &vfs.FileDoc{DocName: "Plan.docs-note", Mime: "application/vnd.twake.docs", Metadata: meta}
+	assert.True(t, IsPointer(pointer), "with no list, a mime of no common file")
+	for _, mime := range []string{"application/pdf", "text/plain", "application/octet-stream", ""} {
+		doc := &vfs.FileDoc{DocName: "Plan.docs-note", Mime: mime, Metadata: meta}
+		assert.False(t, IsPointer(doc), "mime %q", mime)
+	}
+
+	prev := pointerMimes
+	pointerMimes = func() []string { return []string{"application/vnd.twake.docs"} }
+	t.Cleanup(func() { pointerMimes = prev })
+	assert.True(t, IsPointer(pointer))
+	other := &vfs.FileDoc{DocName: "Plan.sheet", Mime: "application/vnd.other.sheet", Metadata: meta}
+	assert.False(t, IsPointer(other), "a mime the list does not have")
 }
 
 // The event of a link names the files it shares and the rights it gives on

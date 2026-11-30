@@ -7,6 +7,7 @@ package driveevents
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cozy/cozy-stack/model/instance"
@@ -271,13 +272,34 @@ func Publish(db prefixer.Prefixer, eventType string, data any) error {
 
 var emit = Emit
 
-// IsPointer tells if a file points to a document of another app.
+// IsPointer tells if a file points to a document of another app: an
+// externalId, and the mime of a pointer.
 func IsPointer(doc *vfs.FileDoc) bool {
 	if doc == nil || doc.Metadata == nil {
 		return false
 	}
 	id, _ := doc.Metadata[ExternalIDKey].(string)
-	return id != ""
+	return id != "" && isPointerMime(doc.Mime)
+}
+
+// commonMimes are the mimes a file gets from a common extension, or from no
+// mime at all: a pointer never has one of them, whatever the list says.
+var commonMimes = map[string]bool{"": true, "application/octet-stream": true, "text/plain": true, "application/pdf": true}
+
+// pointerMimes gives the mimes of pointer files of the config, replaced by the tests.
+var pointerMimes = func() []string {
+	if c := config.GetConfig(); c != nil {
+		return c.PointerMimes
+	}
+	return nil
+}
+
+func isPointerMime(mime string) bool {
+	if commonMimes[mime] {
+		return false
+	}
+	list := pointerMimes()
+	return len(list) == 0 || slices.Contains(list, mime)
 }
 
 func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {

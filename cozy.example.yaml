@@ -715,6 +715,14 @@ contexts:
 #     - 172.16.0.0/12
 #     - 192.168.0.0/16
 
+# The mime types of the pointer files of the apps (docs/apps.md, Pointers): a
+# file with metadata.externalId is a pointer only with one of them. An app that
+# adds a kind of pointer adds its mime here. Without the list, any mime but the
+# ones of common files counts.
+# pointers:
+#   mimes:
+#     - application/vnd.twake.docs
+
 rabbitmq:
   enabled: true
   nodes:
