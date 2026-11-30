@@ -1783,6 +1783,9 @@ func proxyWithLinkMutationGuard(fn func(c echo.Context, inst *instance.Instance,
 				return err
 			}
 			SetSharedDriveMember(c, ownerMember)
+			if ownerMember != nil {
+				middlewares.SetAuthor(c, &middlewares.Author{Instance: ownerMember.Instance, Email: ownerMember.Email})
+			}
 			if err := guardSharedDriveRouteForMember(c, owner, ownerSharing); err != nil {
 				return err
 			}
