@@ -181,6 +181,23 @@ func TestHandler(t *testing.T) {
 		assert.Equal(t, "/Fallback", parent.Fullpath)
 	})
 
+	// The fileId names a file of the first instance: on the fallback one it is
+	// no file, and the pointer is found by its externalId (fuzz of 30/11, 12)
+	t.Run("AFallbackDoesNotDuplicateItsPointerOnARedelivery", func(t *testing.T) {
+		dir, err := vfs.MkdirAll(inst.VFS(), "/Not a drive either")
+		require.NoError(t, err)
+		msg := batch(map[string]any{
+			"op": "ensure", "externalId": "doc-fb", "name": "FB.docs-note", "dirId": dir.ID(),
+			"member": "frank.cozy.local", "fileId": "a-file-of-another-instance",
+			"fallback": map[string]any{"instance": inst.Domain, "folder": "Fallback"},
+		})
+		require.NoError(t, h.Handle(ctx, msg))
+		require.NoError(t, h.Handle(ctx, msg))
+		all, err := findAll(inst, "doc-fb")
+		require.NoError(t, err)
+		assert.Len(t, all, 1)
+	})
+
 	t.Run("OnlyIfExistsCreatesNothing", func(t *testing.T) {
 		require.NoError(t, h.Handle(ctx, batch(map[string]any{"op": "ensure", "externalId": "doc-6", "name": "F.docs-note", "onlyIfExists": true})))
 		assert.Nil(t, pointerOf("doc-6"))

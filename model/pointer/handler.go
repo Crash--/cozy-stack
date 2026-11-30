@@ -346,7 +346,9 @@ func find(inst *instance.Instance, mime string, fileID, externalID string, at pl
 		if !os.IsNotExist(err) && !couchdb.IsNotFoundError(err) {
 			return nil, err
 		}
-		return nil, nil
+		// A fileId of another instance (a fallback, a redirection to the owner of
+		// a drive) names no file here: the pointer is found by its externalId,
+		// else each redelivery would write one more
 	}
 	return findInScope(inst, mime, externalID, at)
 }
