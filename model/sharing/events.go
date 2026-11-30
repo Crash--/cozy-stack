@@ -20,6 +20,12 @@ func (s *Sharing) emitMember(inst *instance.Instance, eventType string, m *Membe
 	if !s.Owner {
 		return
 	}
+	// A member is named by her instance, or before she has one by the e-mail
+	// she was invited with: with neither, nobody could tell whose event it is
+	if m.Instance == "" && m.Email == "" {
+		inst.Logger().WithNamespace("sharing").Warnf("no event for a member of %s without instance or e-mail", s.SID)
+		return
+	}
 	data := &driveevents.Member{
 		SharingID: s.SID,
 		Instance:  inst.Domain,

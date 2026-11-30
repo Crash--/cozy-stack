@@ -93,3 +93,29 @@ func TestDriveStateOfAnOrganisationLeavesTheOrganisationOut(t *testing.T) {
 		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
 	}, state.Members)
 }
+
+// A recipient without instance is named by the e-mail she was invited with; a
+// member named by neither has no event, as nobody could tell whose it is
+// (fuzz of 30/11, 04)
+func TestMemberEventsNameARecipientWithoutInstance(t *testing.T) {
+	var got []*driveevents.Member
+	emitEvent = func(_ prefixer.Prefixer, _ string, data any) {
+		got = append(got, data.(*driveevents.Member))
+	}
+	t.Cleanup(func() { emitEvent = driveevents.Emit })
+	s := &Sharing{SID: "s1", Owner: true, Drive: true, Members: []Member{
+		{Status: MemberStatusOwner, Instance: "https://acme.example"},
+		{Status: MemberStatusRevoked, Email: "carol@example.net"},
+		{Status: MemberStatusMailNotSent, Email: "dave@example.net"},
+		{Status: MemberStatusMailNotSent},
+	}}
+	acme := &instance.Instance{Domain: "acme.example"}
+	s.emitMember(acme, memberRemoved, &s.Members[1])
+	s.emitMember(acme, memberRemoved, &s.Members[3])
+	s.EmitMembers(acme)
+	require.Len(t, got, 3)
+	for _, e := range got {
+		assert.True(t, e.Member != "" || e.Email != "", "a member event names its member")
+	}
+	assert.Equal(t, []string{"carol@example.net", "carol@example.net", "dave@example.net"}, []string{got[0].Email, got[1].Email, got[2].Email})
+}

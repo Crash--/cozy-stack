@@ -366,7 +366,9 @@ CloudEvents read by other apps, with the event type as routing key and
   it left (empty if none), and its `cozyMetadata.updatedAt` is set to the move.
 - `com.twake.drive.sharing.member.added|updated|removed.v1`: a member of a
   sharing changed, published by the instance of the owner, with the member's
-  instance and `email`.
+  instance (`member`) and `email`. A recipient who has no instance yet (invited
+  by e-mail, not accepted) has no `member`: `email` names her. A member with
+  neither has no event.
 - `com.twake.drive.sharing.drive.state.v1`: the reply to
   `drive.sharing.describe`, a shared drive as its owner holds it at `at`:
   `sharing_id`, `instance` (the owner), `name`, `file_ids` (its root), and
