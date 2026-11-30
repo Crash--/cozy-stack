@@ -300,7 +300,7 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 			if actor == nil {
 				actor = actorOfDomain(to.Instance)
 			}
-			emit(db, FileMoved, &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, From: moved})
+			emit(db, FileMoved, &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, Author: moved.Author, From: moved})
 		} else {
 			emit(db, FileDestroyed, fileData(db, olddoc, nil))
 		}

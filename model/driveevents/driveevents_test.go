@@ -137,6 +137,16 @@ func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Equal(t, &Author{Instance: "https://bob.example", Email: "bob@example.net"}, got[0].Author)
 	assert.Nil(t, got[1].Author, "a write of the owner, or of the service, names no author")
+
+	// A member takes the file to another instance: the move is hers, not the
+	// one of the owner of the instance it left
+	got = nil
+	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Metadata: meta}
+	leaving.MarkMovedTo(vfs.FileRef{ID: "f9", Instance: "bob.example", DirID: "d9"})
+	leaving.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
+	fileChanged(db, leaving, nil)
+	require.Len(t, got, 1)
+	assert.Equal(t, &Author{Instance: "https://bob.example", Email: "bob@example.net"}, got[0].Author)
 }
 
 func TestTheArrivalOfAMovedPointerIsNoCreation(t *testing.T) {

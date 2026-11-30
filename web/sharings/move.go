@@ -155,6 +155,13 @@ func MoveHandler(c echo.Context) error {
 
 	moveDirectory := req.Source.DirID != ""
 
+	// The person who moves is the owner of the calling instance: when the file
+	// leaves the instance of someone else, the events name her as the author
+	if sourceInstance == nil || sourceInstance.Domain != inst.Domain {
+		email, _ := inst.SettingsEMail()
+		middlewares.SetAuthor(c, &middlewares.Author{Instance: inst.PageURL("", nil), Email: email})
+	}
+
 	if moveDirectory && !req.Copy && sourceInstance != nil {
 		dir, err := sourceInstance.VFS().DirByID(req.Source.DirID)
 		if err != nil {
@@ -463,6 +470,7 @@ func moveDirSameStack(c echo.Context, srcInst *instance.Instance, destInst *inst
 		// When moving a directory we copy files but do not delete sources here,
 		// but for the pointers: their source is destroyed as the move of a
 		// file, so that the consumers of the file events are told where it went
+		files.MarkAuthor(c, f)
 		newFileDoc, err := moveFileSameStackCore(srcInst, destInst, f, destParentID, !copy && driveevents.IsPointer(f), copy)
 		if err != nil {
 			return err
@@ -529,6 +537,7 @@ func moveFileSameStack(c echo.Context, srcInst *instance.Instance, destInst *ins
 	if err != nil {
 		return files.WrapVfsError(err)
 	}
+	files.MarkAuthor(c, srcFile)
 
 	// When moving (not copying) within the same instance, use a metadata-only
 	// update via ModifyFileMetadata.

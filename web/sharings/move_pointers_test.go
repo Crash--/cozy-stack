@@ -122,4 +122,25 @@ func TestMovingPointersBetweenInstancesKeepsThem(t *testing.T) {
 		}
 		assert.True(t, sawMove, "the pointer destroyed at the source is told as a move, not as a deletion")
 	})
+
+	// The file leaves the instance of the owner of the drive: the move is the
+	// one of the member, never of the owner
+	t.Run("AMoveOutOfTheDriveOfSomeoneElseNamesTheMember", func(t *testing.T) {
+		src := pointer(env.acme, env.productDirID, "taken-out.docs-note", "doc-taken-out")
+		reset()
+		from := `"source": {"instance": "https://` + env.acme.Domain + `", "sharing_id": "` + env.firstSharingID + `", "file_id": "` + src.ID() + `"}`
+		postMove(t, eB, env.bettyToken, `{`+from+`, "dest": {"dir_id": "`+consts.RootDirID+`"}}`)
+
+		var author *vfs.Author
+		var sawMove bool
+		for _, c := range changes {
+			if c.newdoc == nil && c.olddoc.ID() == src.ID() {
+				sawMove, author = c.movedTo != nil, c.olddoc.Author()
+			}
+		}
+		require.True(t, sawMove, "the source is destroyed as a move")
+		require.NotNil(t, author, "the move names who made it")
+		assert.Equal(t, "betty@example.net", author.Email)
+		assert.Contains(t, author.Instance, env.betty.Domain)
+	})
 }
