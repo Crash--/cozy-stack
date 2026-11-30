@@ -159,8 +159,9 @@ func (it *Item) check(b *Batch) error {
 			return fmt.Errorf("invalid fallback folder %q", it.Fallback.Folder)
 		}
 	}
-	b.Folder = strings.Trim(strings.TrimSpace(b.Folder), "/")
-	if b.Folder != "" && !validFolder(b.Folder) {
+	// The batch is shared by the instances applied in parallel: never written here
+	folder := strings.Trim(strings.TrimSpace(b.Folder), "/")
+	if folder != "" && !validFolder(folder) {
 		return fmt.Errorf("invalid folder %q", b.Folder)
 	}
 	if it.Op != OpSync && it.Scope != "" && it.Scope != ScopePersonal && it.Scope != ScopeDrive {
@@ -174,26 +175,30 @@ func (it *Item) check(b *Batch) error {
 		if len(it.Wanted) > MaxWanted {
 			return fmt.Errorf("%d wanted, at most %d", len(it.Wanted), MaxWanted)
 		}
+		// A document named twice keeps its first entry
 		seen := make(map[string]bool, len(it.Wanted))
-		for i := range it.Wanted {
-			w := &it.Wanted[i]
+		kept := it.Wanted[:0]
+		for _, w := range it.Wanted {
 			w.ExternalID = strings.TrimSpace(w.ExternalID)
 			if w.ExternalID == "" || w.Name == "" || strings.ContainsAny(w.Name, "/\x00") {
 				return fmt.Errorf("invalid wanted %q %q", w.ExternalID, w.Name)
 			}
 			if seen[w.ExternalID] {
-				return fmt.Errorf("%q wanted twice", w.ExternalID)
+				log.WithDomain(it.Instance).Warnf("sync: %s wanted twice, the first entry is kept", w.ExternalID)
+				continue
 			}
 			seen[w.ExternalID] = true
+			kept = append(kept, w)
 		}
-		if b.Folder == "" {
+		it.Wanted = kept
+		if folder == "" {
 			return fmt.Errorf("missing folder")
 		}
 	case OpEnsure:
 		if it.Name == "" || strings.ContainsAny(it.Name, "/\x00") {
 			return fmt.Errorf("invalid name %q", it.Name)
 		}
-		if it.DirID == "" && b.Folder == "" {
+		if it.DirID == "" && folder == "" {
 			return fmt.Errorf("missing dirId or folder")
 		}
 	case OpRemove, OpTrash, OpRestore:

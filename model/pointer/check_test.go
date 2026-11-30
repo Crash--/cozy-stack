@@ -50,15 +50,24 @@ func TestAnAsOfIsARecentReadTime(t *testing.T) {
 	assert.NoError(t, checkedEnsure("Docs", now.Add(time.Minute), nil), "a skew of a minute between the clocks")
 }
 
-// 14: a sync names each document once
+// 14: a sync wants each document once, its first entry kept
 func TestASyncWantsEachDocumentOnce(t *testing.T) {
 	for _, ids := range [][2]string{{"X", "X"}, {" X", "X"}} {
 		body := []byte(`{"app":"docs-side-service","mime":"application/vnd.twake.docs","folder":"Docs",
 			"items":[{"op":"sync","instance":"bob.example.net","scope":"personal","asOf":"` + time.Now().UTC().Format(time.RFC3339) + `",
-			"wanted":[{"externalId":"` + ids[0] + `","name":"X.docs-note"},{"externalId":"` + ids[1] + `","name":"X.docs-note"}]}]}`)
+			"wanted":[{"externalId":"` + ids[0] + `","name":"First.docs-note"},{"externalId":"` + ids[1] + `","name":"Second.docs-note"}]}]}`)
 		b, err := ParseBatch(body)
 		require.NoError(t, err)
-		err = b.Items[0].check(b)
-		require.Error(t, err, "%q twice", strings.Join(ids[:], ","))
+		require.NoError(t, b.Items[0].check(b), "%q twice", strings.Join(ids[:], ","))
+		require.Len(t, b.Items[0].Wanted, 1)
+		assert.Equal(t, "First.docs-note", b.Items[0].Wanted[0].Name)
 	}
+}
+
+// The batch is shared by the instances applied in parallel: check never writes it
+func TestCheckLeavesTheBatchAlone(t *testing.T) {
+	b := &Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs", Folder: "/Docs/"}
+	it := &Item{Op: OpEnsure, Instance: "bob.example.net", ExternalID: "0b85f827", Name: "Plan.docs-note", AsOf: time.Now().UTC()}
+	require.NoError(t, it.check(b))
+	assert.Equal(t, "/Docs/", b.Folder)
 }
