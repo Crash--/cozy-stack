@@ -120,7 +120,7 @@ func ParseBatch(body []byte) (*Batch, error) {
 	}
 	b.App = strings.TrimSpace(b.App)
 	b.Mime = strings.TrimSpace(b.Mime)
-	b.Folder = strings.TrimSpace(b.Folder)
+	b.Folder = strings.Trim(strings.TrimSpace(b.Folder), "/")
 	switch {
 	case b.App == "":
 		return nil, malformed("missing app")
@@ -147,6 +147,21 @@ func (it *Item) check(b *Batch) error {
 		return fmt.Errorf("missing externalId")
 	case it.AsOf.IsZero():
 		return fmt.Errorf("missing asOf")
+	case it.AsOf.After(time.Now().Add(MaxAsOfSkew)):
+		return fmt.Errorf("asOf %s ahead of the clock", it.AsOf)
+	case it.AsOf.UTC().Year() < 1 || it.AsOf.UTC().Year() > 9999:
+		// Written in RFC 3339, it could not be read back
+		return fmt.Errorf("asOf %s out of range", it.AsOf)
+	}
+	if it.Fallback != nil {
+		it.Fallback.Folder = strings.Trim(strings.TrimSpace(it.Fallback.Folder), "/")
+		if !validFolder(it.Fallback.Folder) {
+			return fmt.Errorf("invalid fallback folder %q", it.Fallback.Folder)
+		}
+	}
+	b.Folder = strings.Trim(strings.TrimSpace(b.Folder), "/")
+	if b.Folder != "" && !validFolder(b.Folder) {
+		return fmt.Errorf("invalid folder %q", b.Folder)
 	}
 	if it.Op != OpSync && it.Scope != "" && it.Scope != ScopePersonal && it.Scope != ScopeDrive {
 		return fmt.Errorf("unknown scope %q", it.Scope)
@@ -159,12 +174,17 @@ func (it *Item) check(b *Batch) error {
 		if len(it.Wanted) > MaxWanted {
 			return fmt.Errorf("%d wanted, at most %d", len(it.Wanted), MaxWanted)
 		}
+		seen := make(map[string]bool, len(it.Wanted))
 		for i := range it.Wanted {
 			w := &it.Wanted[i]
 			w.ExternalID = strings.TrimSpace(w.ExternalID)
 			if w.ExternalID == "" || w.Name == "" || strings.ContainsAny(w.Name, "/\x00") {
 				return fmt.Errorf("invalid wanted %q %q", w.ExternalID, w.Name)
 			}
+			if seen[w.ExternalID] {
+				return fmt.Errorf("%q wanted twice", w.ExternalID)
+			}
+			seen[w.ExternalID] = true
 		}
 		if b.Folder == "" {
 			return fmt.Errorf("missing folder")
@@ -181,6 +201,17 @@ func (it *Item) check(b *Batch) error {
 		return fmt.Errorf("unknown op %q", it.Op)
 	}
 	return nil
+}
+
+// MaxAsOfSkew is how far ahead of the clock of the stack an asOf may be: the
+// clocks of the service and of the stack are not the same.
+const MaxAsOfSkew = 5 * time.Minute
+
+// validFolder tells if a folder is one name under the root, and no folder of
+// the system (the trash, the apps).
+func validFolder(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, "/\x00") && !strings.HasPrefix(name, ".cozy_")
 }
 
 func malformed(format string, args ...any) error {

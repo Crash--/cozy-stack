@@ -59,7 +59,8 @@ func TestSync(t *testing.T) {
 	kept := ensure(Item{ExternalID: "doc-kept", Name: "Kept.docs-note", Role: "reader"})
 	gone := ensure(Item{ExternalID: "doc-gone", Name: "Gone.docs-note"})
 	inTeam := ensure(Item{ExternalID: "doc-team", Name: "Team.docs-note", DirID: team.ID()})
-	newer := ensure(Item{ExternalID: "doc-newer", Name: "Newer.docs-note", AsOf: t0.Add(3 * time.Hour)})
+	// Newer than the read of the sync below, within the skew a command may have
+	newer := ensure(Item{ExternalID: "doc-newer", Name: "Newer.docs-note", AsOf: time.Now().UTC().Add(2 * time.Minute)})
 	renamed := ensure(Item{ExternalID: "doc-renamed", Name: "Old.docs-note"})
 	toTrash := ensure(Item{ExternalID: "doc-trash", Name: "Trash.docs-note", Role: "owner"})
 	toRestore := ensure(Item{ExternalID: "doc-restore", Name: "Restore.docs-note", Role: "owner"})

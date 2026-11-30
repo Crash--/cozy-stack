@@ -59,7 +59,7 @@ func TestTheMarkOfASyncMakesTheOlderCommandsStale(t *testing.T) {
 	// The sync guards what was made after its read: it is read after the pointer
 	time.Sleep(10 * time.Millisecond)
 	t2 := time.Now().UTC()
-	t3 := t2.Add(time.Hour)
+	t3 := t2.Add(2 * time.Minute)
 	// The sync, read at t2, wants nothing: X goes, and leaves no trace
 	outcome, err := Apply(b, &Item{Op: OpSync, Instance: inst.Domain, Scope: ScopePersonal, AsOf: t2})
 	require.NoError(t, err)
