@@ -365,13 +365,24 @@ func fileDataIn(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef, drive
 }
 
 func linkChanged(db prefixer.Prefixer, change string, p *permission.Permission) {
+	// The files the link shares, and the rights it gives on them: nothing of
+	// its rules on other doctypes, or on files named by a selector
 	var ids, verbs []string
+	seen := map[permission.Verb]bool{}
 	for _, rule := range p.Permissions {
-		if rule.Type == consts.Files && rule.Selector == "" {
-			ids = append(ids, rule.Values...)
+		if rule.Type != consts.Files || rule.Selector != "" {
+			continue
+		}
+		for _, id := range rule.Values {
+			if id != "" {
+				ids = append(ids, id)
+			}
 		}
 		for v := range rule.Verbs {
-			verbs = append(verbs, string(v))
+			if !seen[v] {
+				seen[v] = true
+				verbs = append(verbs, string(v))
+			}
 		}
 	}
 	if len(ids) == 0 {
