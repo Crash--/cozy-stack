@@ -77,6 +77,10 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 		if i == 0 && email == "" {
 			email, _ = inst.SettingsEMail()
 		}
+		// Named by neither, nobody could tell whose it is
+		if m.Instance == "" && email == "" {
+			continue
+		}
 		data.Members = append(data.Members, driveevents.DriveMember{Member: m.Instance, Email: email, ReadOnly: m.ReadOnly, Status: m.Status})
 	}
 	return publishEvent(inst, driveevents.DriveStateEvent, data)

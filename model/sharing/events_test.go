@@ -1,6 +1,7 @@
 package sharing
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -92,6 +93,34 @@ func TestDriveStateOfAnOrganisationLeavesTheOrganisationOut(t *testing.T) {
 	assert.Equal(t, []driveevents.DriveMember{
 		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
 	}, state.Members)
+}
+
+// A member invited by e-mail, pending or revoked, has no instance: the state
+// names her by her e-mail, with no empty member; one with neither is left out
+// (twake-qa of 01/12, RV-05)
+func TestDriveStateNamesAMemberWithoutInstanceByHerEmail(t *testing.T) {
+	var state *driveevents.DriveState
+	publishEvent = func(_ prefixer.Prefixer, _ string, data any) error {
+		state = data.(*driveevents.DriveState)
+		return nil
+	}
+	t.Cleanup(func() { publishEvent = driveevents.Publish })
+
+	s := &Sharing{SID: "s1", Owner: true, Drive: true, Members: []Member{
+		{Status: MemberStatusOwner, Instance: "https://alice.example", Email: "alice@example.net"},
+		{Status: MemberStatusRevoked, Email: "carol@example.net"},
+		{Status: MemberStatusMailNotSent},
+		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
+	}}
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "alice.example"}))
+	assert.Equal(t, []driveevents.DriveMember{
+		{Member: "https://alice.example", Email: "alice@example.net", Status: MemberStatusOwner},
+		{Email: "carol@example.net", Status: MemberStatusRevoked},
+		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
+	}, state.Members)
+	body, err := json.Marshal(state.Members[1])
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), `"member"`)
 }
 
 // A recipient without instance is named by the e-mail she was invited with; a

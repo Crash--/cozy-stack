@@ -114,7 +114,8 @@ type DriveState struct {
 
 // DriveMember is a recipient of a shared drive, in a sharing.drive.state event.
 type DriveMember struct {
-	Member   string `json:"member"`
+	// Empty for a member invited by e-mail who has no instance yet: her email names her
+	Member   string `json:"member,omitempty"`
 	Email    string `json:"email,omitempty"`
 	ReadOnly bool   `json:"read_only"`
 	Status   string `json:"status"`

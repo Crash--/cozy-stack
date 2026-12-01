@@ -375,7 +375,9 @@ CloudEvents read by other apps, with the event type as routing key and
   every member in `members` (`member`, `email`, `read_only`, `status`), the
   owner first with the status `owner` (its `email` is the one of the sharing,
   else the one of the settings of the instance). On an instance of an
-  organisation the owner is the organisation, not a person: it is left out.
+  organisation the owner is the organisation, not a person: it is left out. A
+  member without instance has no `member`: `email` names her. A member with
+  neither is left out.
 
 ### Handlers
 
