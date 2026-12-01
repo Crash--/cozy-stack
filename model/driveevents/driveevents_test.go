@@ -234,19 +234,25 @@ func TestAMoveToAnotherInstanceCarriesTheMembersOfTheSameOrganisationOnly(t *tes
 	assert.Equal(t, []string{"bob.example/drive-9"}, reads, "the drive of another organisation is not even read")
 }
 
-// A file is a pointer only with the mime of a pointer (fuzz of 30/11, 03)
+// A file is a pointer only with a mime the config declares: without the list,
+// none is (fuzz of 30/11, 03; final fuzz of 01/12, cozy 03)
 func TestOnlyADeclaredPointerMimeMakesAPointer(t *testing.T) {
 	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
 	pointer := &vfs.FileDoc{DocName: "Plan.docs-note", Mime: "application/vnd.twake.docs", Metadata: meta}
-	assert.True(t, IsPointer(pointer), "with no list, a mime of no common file")
+	invented := &vfs.FileDoc{DocName: "x.bin", Mime: "application/x-invented", Metadata: meta}
+	prev := pointerMimes
+	t.Cleanup(func() { pointerMimes = prev })
+
+	pointerMimes = func() []string { return nil }
+	assert.False(t, IsPointer(pointer), "no list, no pointer")
+	assert.False(t, IsPointer(invented), "no list, no pointer")
+
+	pointerMimes = func() []string { return []string{"application/vnd.twake.docs"} }
 	for _, mime := range []string{"application/pdf", "text/plain", "application/octet-stream", ""} {
 		doc := &vfs.FileDoc{DocName: "Plan.docs-note", Mime: mime, Metadata: meta}
 		assert.False(t, IsPointer(doc), "mime %q", mime)
 	}
-
-	prev := pointerMimes
-	pointerMimes = func() []string { return []string{"application/vnd.twake.docs"} }
-	t.Cleanup(func() { pointerMimes = prev })
+	assert.False(t, IsPointer(invented), "a mime the list does not have")
 	assert.True(t, IsPointer(pointer))
 	other := &vfs.FileDoc{DocName: "Plan.sheet", Mime: "application/vnd.other.sheet", Metadata: meta}
 	assert.False(t, IsPointer(other), "a mime the list does not have")

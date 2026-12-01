@@ -352,8 +352,8 @@ func isPointerMime(mime string) bool {
 	if commonMimes[mime] {
 		return false
 	}
-	list := pointerMimes()
-	return len(list) == 0 || slices.Contains(list, mime)
+	// Closed by default: without the list, no file is a pointer
+	return slices.Contains(pointerMimes(), mime)
 }
 
 func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {

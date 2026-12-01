@@ -1614,6 +1614,8 @@ func createTestViper() *viper.Viper {
 	v.SetDefault("assets_polling_disabled", false)
 	v.SetDefault("assets_polling_interval", 2*time.Minute)
 	v.SetDefault("contexts", map[string]interface{}{DefaultInstanceContext: map[string]interface{}{}})
+	// The tests run a stack with the pointers of Docs
+	v.SetDefault("pointers.mimes", []string{"application/vnd.twake.docs"})
 	applyDefaults(v)
 	return v
 }

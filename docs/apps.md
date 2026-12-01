@@ -211,11 +211,11 @@ named by `client_url_flag`. Each value is URL-encoded. The stack keeps the
 field as it is in the manifest and returns it with the other attributes of the
 app. Sharing a document goes through the `SHARE` intent on the same mime type.
 
-For the stack, a file is a pointer only with an `externalId` and the mime of a
-pointer: never the mime of a common file (none, `application/octet-stream`,
-`text/plain`, `application/pdf`), and, when the configuration has the list
-`pointers.mimes`, one of its mimes. An app that adds a kind of pointer adds
-its mime to that list.
+For the stack, a file is a pointer only with an `externalId` and one of the
+mimes of the list `pointers.mimes` of the configuration, never the mime of a
+common file (none, `application/octet-stream`, `text/plain`,
+`application/pdf`). Without the list, no file is a pointer. An app that adds a
+kind of pointer adds its mime to that list.
 
 ```json
 {
