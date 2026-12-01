@@ -168,6 +168,8 @@ func describe(body []byte) error {
 		}
 		return err
 	}
+	// The time of the list: a change made while it is read is newer than it
+	at := time.Now()
 	s, err := sharing.FindSharing(inst, req.SharingID)
 	if err != nil {
 		if couchdb.IsNotFoundError(err) || couchdb.IsNoDatabaseError(err) {
@@ -180,7 +182,7 @@ func describe(body []byte) error {
 		log.WithDomain(inst.Domain).Warnf("describe %s: not a shared drive this instance owns", req.SharingID)
 		return nil
 	}
-	return s.EmitDriveState(inst)
+	return s.EmitDriveState(inst, at)
 }
 
 func describeMalformed(format string, args ...any) error {

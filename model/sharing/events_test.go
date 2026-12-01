@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cozy/cozy-stack/model/driveevents"
 	"github.com/cozy/cozy-stack/model/instance"
@@ -58,16 +59,17 @@ func TestDriveStateNamesTheOwnerAndEveryRecipient(t *testing.T) {
 		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
 		{Status: MemberStatusMailNotSent, Instance: "https://carol.example", Email: "carol@example.net", ReadOnly: true},
 	}, Rules: []Rule{{DocType: "io.cozy.files", Values: []string{"root-1"}}}}
-	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}))
+	read := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}, read))
 	failure = errors.New("broker down")
-	assert.ErrorIs(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}), failure, "a failed publication is returned, so that the request is delivered again")
+	assert.ErrorIs(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example"}, read), failure, "a failed publication is returned, so that the request is delivered again")
 
 	assert.Equal(t, driveevents.DriveStateEvent, eventType)
 	assert.Equal(t, "s1", state.SharingID)
 	assert.Equal(t, "acme.example", state.Instance)
 	assert.Equal(t, "Team", state.Name)
 	assert.Equal(t, []string{"root-1"}, state.FileIDs)
-	assert.False(t, state.At.IsZero())
+	assert.Equal(t, read, state.At, "the time the sharing was read, not the time of the publication")
 	assert.Equal(t, []driveevents.DriveMember{
 		{Member: "https://acme.example", Email: "acme@example.net", Status: MemberStatusOwner},
 		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
@@ -89,7 +91,7 @@ func TestDriveStateOfAnOrganisationLeavesTheOrganisationOut(t *testing.T) {
 		{Status: MemberStatusOwner, Instance: "https://acme.example", Email: "acme@example.net"},
 		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
 	}}
-	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example", OrgID: "acme"}))
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "acme.example", OrgID: "acme"}, time.Now()))
 	assert.Equal(t, []driveevents.DriveMember{
 		{Member: "https://bob.example", Email: "bob@example.net", Status: MemberStatusReady},
 	}, state.Members)
@@ -112,7 +114,7 @@ func TestDriveStateNamesAMemberWithoutInstanceByHerEmail(t *testing.T) {
 		{Status: MemberStatusMailNotSent},
 		{Status: MemberStatusReady, Instance: "https://bob.example", Email: "bob@example.net"},
 	}}
-	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "alice.example"}))
+	require.NoError(t, s.EmitDriveState(&instance.Instance{Domain: "alice.example"}, time.Now()))
 	assert.Equal(t, []driveevents.DriveMember{
 		{Member: "https://alice.example", Email: "alice@example.net", Status: MemberStatusOwner},
 		{Email: "carol@example.net", Status: MemberStatusRevoked},

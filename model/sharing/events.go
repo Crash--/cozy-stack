@@ -55,16 +55,16 @@ var publishEvent = driveevents.Publish
 
 // EmitDriveState publishes a sharing.drive.state event: the drive and all its
 // recipients as the owner holds them now, for a consumer that asked for it.
-// The failure to publish is returned: the request can be delivered again.
-func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
+// The failure to publish is returned: the request can be delivered again. at
+// is the time the sharing was read, taken before the read.
+func (s *Sharing) EmitDriveState(inst *instance.Instance, at time.Time) error {
 	data := &driveevents.DriveState{
 		SharingID: s.SID,
 		Instance:  inst.Domain,
 		Name:      s.Description,
 		FileIDs:   []string{},
-		// Taken before the list is read, as the time of the list
-		At:      time.Now().UTC(),
-		Members: s.driveMembers(inst),
+		Members:   s.driveMembers(inst),
+		At:        at.UTC(),
 	}
 	if rule := s.FirstFilesRule(); rule != nil {
 		data.FileIDs = rule.Values
