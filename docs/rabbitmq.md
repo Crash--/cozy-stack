@@ -358,7 +358,9 @@ CloudEvents read by other apps, with the event type as routing key and
     drive the instance owns, the members of that drive as
     `sharing.drive.state` names them, and the time they were read. A consumer
     gives them the file at once, without waiting for `drive.sharing.describe`.
-    Absent otherwise, and for a drive with no member to name;
+    Absent otherwise, for a drive with no member to name, and for a move to an
+    instance of another organisation (the event goes to the stream of the
+    organisation it left). A folder move reads each drive once;
   - `trashed`, and `updated_at`: the time of the write, so that a consumer
     keeps the latest of two gestures delivered out of order;
   - `from`: for a copy or a move, the source file (`id`, `instance`,

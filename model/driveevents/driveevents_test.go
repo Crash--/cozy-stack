@@ -194,6 +194,46 @@ func TestWrittenBy(t *testing.T) {
 
 const pointerMime = "application/vnd.twake.docs"
 
+// The event of a move to another instance is published in the stream of the
+// organisation it left: the members of a drive of another organisation stay
+// out of it (MOV-22)
+func TestAMoveToAnotherInstanceCarriesTheMembersOfTheSameOrganisationOnly(t *testing.T) {
+	var got []*File
+	emit = func(_ prefixer.Prefixer, _ string, data any) { got = append(got, data.(*File)) }
+	prevMembers, prevOrg := DriveMembers, orgOfDomain
+	var reads []string
+	var readAt time.Time
+	DriveMembers = func(domain, sharingID string) []DriveMember {
+		reads = append(reads, domain+"/"+sharingID)
+		readAt = time.Now().UTC()
+		return []DriveMember{{Member: "https://carol.example", Status: "ready"}}
+	}
+	orgOfDomain = func(domain string) string {
+		return map[string]string{"alice.example": "acme", "bob.example": "acme", "zoe.example": "beta"}[domain]
+	}
+	t.Cleanup(func() { emit = Emit; DriveMembers, orgOfDomain = prevMembers, prevOrg })
+	db := prefixer.NewPrefixer(0, "alice.example", "alice")
+	move := func(to string) *File {
+		t.Helper()
+		got = nil
+		leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: vfs.Metadata{ExternalIDKey: "doc-1"}}
+		leaving.MarkMovedTo(vfs.FileRef{ID: "f9", Instance: to, DirID: "d9", DriveID: "drive-9"})
+		fileChanged(db, leaving, nil)
+		require.Len(t, got, 1)
+		return got[0]
+	}
+
+	same := move("bob.example")
+	assert.Equal(t, []DriveMember{{Member: "https://carol.example", Status: "ready"}}, same.DriveMembers)
+	require.NotNil(t, same.DriveMembersAt)
+	assert.False(t, same.DriveMembersAt.After(readAt), "the time of the list is taken before it is read")
+
+	other := move("zoe.example")
+	assert.Nil(t, other.DriveMembers)
+	assert.Nil(t, other.DriveMembersAt)
+	assert.Equal(t, []string{"bob.example/drive-9"}, reads, "the drive of another organisation is not even read")
+}
+
 // A file is a pointer only with the mime of a pointer (fuzz of 30/11, 03)
 func TestOnlyADeclaredPointerMimeMakesAPointer(t *testing.T) {
 	meta := vfs.Metadata{ExternalIDKey: "doc-1"}

@@ -159,6 +159,23 @@ var actorOfDomain = func(domain string) *Actor {
 	return actorOfInstance(inst)
 }
 
+// orgOfDomain is replaced by the tests.
+var orgOfDomain = func(domain string) string {
+	inst, err := instance.Get(domain)
+	if err != nil {
+		return ""
+	}
+	return inst.OrgID
+}
+
+// orgOf is the organisation whose stream the events of the instance go to.
+func orgOf(db prefixer.Prefixer) string {
+	if inst, ok := db.(*instance.Instance); ok {
+		return inst.OrgID
+	}
+	return orgOfDomain(db.DomainName())
+}
+
 func actorOfInstance(inst *instance.Instance) *Actor {
 	// An organization instance may carry an oidc_id, but nobody owns it
 	if inst.OIDCID == "" || inst.IsOrganizationInstance() {
@@ -221,7 +238,8 @@ func withArrivalMembers(f *File, known map[string]driveList) {
 	}
 	list, ok := known[f.DriveID]
 	if !ok {
-		list = driveList{members: DriveMembers(f.Instance, f.DriveID), at: time.Now().UTC()}
+		list = driveList{at: time.Now().UTC()}
+		list.members = DriveMembers(f.Instance, f.DriveID)
 		if known != nil {
 			known[f.DriveID] = list
 		}
@@ -359,7 +377,11 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 				actor = actorOfDomain(to.Instance)
 			}
 			arrived := &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, Author: moved.Author, From: moved}
-			withArrivalMembers(arrived, nil)
+			// Published in the stream of the organisation it left: the members of
+			// a drive of another organisation stay out of it
+			if orgOf(db) == orgOfDomain(to.Instance) {
+				withArrivalMembers(arrived, nil)
+			}
 			emit(db, FileMoved, arrived)
 		} else {
 			emit(db, FileDestroyed, fileData(db, olddoc, nil))
