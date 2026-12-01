@@ -43,6 +43,17 @@ func init() {
 		}
 		return s.Description
 	}
+	driveevents.DriveMembers = func(domain, sharingID string) []driveevents.DriveMember {
+		inst, err := instance.Get(domain)
+		if err != nil {
+			return nil
+		}
+		s, err := FindSharing(inst, sharingID)
+		if err != nil || !s.Owner || !s.Drive {
+			return nil
+		}
+		return s.driveMembers(inst)
+	}
 }
 
 // DriveOf returns the id of the shared drive owned by the instance whose root

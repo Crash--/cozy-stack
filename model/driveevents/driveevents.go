@@ -93,7 +93,12 @@ type File struct {
 	// and DriveName its name.
 	DriveID   string `json:"drive_id,omitempty"`
 	DriveName string `json:"drive_name,omitempty"`
-	Trashed   bool   `json:"trashed"`
+	// DriveMembers are the members of the drive a move brings the file into,
+	// as sharing.drive.state names them, read at DriveMembersAt. Only on a
+	// move into another drive this instance owns.
+	DriveMembers   []DriveMember `json:"drive_members,omitempty"`
+	DriveMembersAt *time.Time    `json:"drive_members_at,omitempty"`
+	Trashed        bool          `json:"trashed"`
 	// UpdatedAt is the time of the write the event tells: the date of a
 	// gesture, which the consumers compare to keep the latest one.
 	UpdatedAt time.Time `json:"updated_at"`
@@ -195,6 +200,36 @@ func driveName(domain, sharingID string) string {
 		return ""
 	}
 	return DriveName(domain, sharingID)
+}
+
+// DriveMembers gives the members of a shared drive owned by the instance of
+// the domain, as sharing.drive.state names them, or nil. Set by the sharing
+// package.
+var DriveMembers func(domain, sharingID string) []DriveMember
+
+type driveList struct {
+	members []DriveMember
+	at      time.Time
+}
+
+// withArrivalMembers gives a file moved into another drive the members of
+// that drive, so that a consumer gives them the file at once (MOV-22). The
+// lists read are kept in known, when given, for the other files of a move.
+func withArrivalMembers(f *File, known map[string]driveList) {
+	if f.From == nil || f.DriveID == "" || f.DriveID == f.From.DriveID || DriveMembers == nil {
+		return
+	}
+	list, ok := known[f.DriveID]
+	if !ok {
+		list = driveList{members: DriveMembers(f.Instance, f.DriveID), at: time.Now().UTC()}
+		if known != nil {
+			known[f.DriveID] = list
+		}
+	}
+	if len(list.members) == 0 {
+		return
+	}
+	f.DriveMembers, f.DriveMembersAt = list.members, &list.at
 }
 
 // Member is the data of the sharing.member events.
@@ -323,7 +358,9 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 			if actor == nil {
 				actor = actorOfDomain(to.Instance)
 			}
-			emit(db, FileMoved, &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, Author: moved.Author, From: moved})
+			arrived := &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, Author: moved.Author, From: moved}
+			withArrivalMembers(arrived, nil)
+			emit(db, FileMoved, arrived)
 		} else {
 			emit(db, FileDestroyed, fileData(db, olddoc, nil))
 		}
@@ -336,7 +373,9 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 		if DriveOf != nil {
 			from.DriveID = DriveOf(db, olddoc)
 		}
-		emit(db, FileMoved, fileData(db, newdoc, from))
+		data := fileData(db, newdoc, from)
+		withArrivalMembers(data, nil)
+		emit(db, FileMoved, data)
 	case olddoc.DocName != newdoc.DocName || metadataChanged(olddoc.Metadata, newdoc.Metadata):
 		updated := fileData(db, newdoc, nil)
 		// The name before tells the suffix the stack gave from a rename

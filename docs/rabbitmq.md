@@ -354,6 +354,11 @@ CloudEvents read by other apps, with the event type as routing key and
     owner of the instance, or of the service;
   - `drive_id` and `drive_name`: the shared drive of the instance holding the
     file;
+  - `drive_members` and `drive_members_at`: on a `moved` into another shared
+    drive the instance owns, the members of that drive as
+    `sharing.drive.state` names them, and the time they were read. A consumer
+    gives them the file at once, without waiting for `drive.sharing.describe`.
+    Absent otherwise, and for a drive with no member to name;
   - `trashed`, and `updated_at`: the time of the write, so that a consumer
     keeps the latest of two gestures delivered out of order;
   - `from`: for a copy or a move, the source file (`id`, `instance`,

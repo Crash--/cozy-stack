@@ -175,6 +175,7 @@ func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, bef
 		return err
 	}
 	names := map[string]string{}
+	lists := map[string]driveList{}
 	for _, m := range changed {
 		ref := &vfs.FileRef{ID: m.file.ID(), Instance: db.DomainName(), DirID: m.file.DirID, DriveID: m.from}
 		data := fileDataIn(db, m.file, ref, m.to, "")
@@ -182,6 +183,7 @@ func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, bef
 			names[m.to] = driveName(db.DomainName(), m.to)
 		}
 		data.DriveName = names[m.to]
+		withArrivalMembers(data, lists)
 		emit(db, FileMoved, data)
 	}
 	return nil

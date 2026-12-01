@@ -21,6 +21,13 @@ func TestMain(m *testing.M) {
 	os.Exit(testutils.RunTestMainWithCouchDB(m))
 }
 
+func reloadFile(t *testing.T, fs vfs.VFS, id string) *vfs.FileDoc {
+	t.Helper()
+	f, err := fs.FileByID(id)
+	require.NoError(t, err)
+	return f
+}
+
 func TestAFolderMadeADriveTellsItsPointers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
@@ -138,6 +145,7 @@ func TestAFolderMovedAcrossDrivesTellsItsPointers(t *testing.T) {
 		assert.Equal(t, p1.ID(), events["doc-1"].From.ID)
 		assert.Equal(t, sub.ID(), events["doc-2"].From.DirID, "the folder of the file, not the moved one")
 		assert.Equal(t, "drive-team", events["doc-2"].From.DriveID)
+		assert.Nil(t, events["doc-1"].DriveMembers, "out of any drive: no members")
 
 		f, err := fs.FileByID(p2.ID())
 		require.NoError(t, err)
@@ -161,6 +169,24 @@ func TestAFolderMovedAcrossDrivesTellsItsPointers(t *testing.T) {
 		require.Len(t, events, 2)
 		assert.Equal(t, "drive-other", events["doc-1"].From.DriveID)
 		assert.Equal(t, "drive-team", events["doc-1"].DriveID)
+		// The members of the drive entered come with the move (MOV-22)
+		for _, id := range []string{"doc-1", "doc-2"} {
+			assert.Contains(t, events[id].DriveMembers, driveevents.DriveMember{Member: "https://bob.example", Status: sharing.MemberStatusReady}, id)
+			assert.NotNil(t, events[id].DriveMembersAt, id)
+		}
+	})
+
+	t.Run("APointerFromADriveToAnother", func(t *testing.T) {
+		// A pointer of its own: the events of the folder moves above do not name it
+		p3 := pointer(team, "Three.docs-note", "doc-3")
+		moved = nil
+		_, err := vfs.ModifyFileMetadata(fs, reloadFile(t, fs, p3.ID()), &vfs.DocPatch{DirID: &other.DocID})
+		require.NoError(t, err)
+		event := byExternalID()["doc-3"]
+		require.NotNil(t, event)
+		assert.Equal(t, "drive-other", event.DriveID)
+		assert.Contains(t, event.DriveMembers, driveevents.DriveMember{Member: "https://bob.example", Status: sharing.MemberStatusReady})
+		assert.NotNil(t, event.DriveMembersAt)
 	})
 
 	t.Run("NoDriveBoundaryNoEvent", func(t *testing.T) {

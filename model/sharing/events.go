@@ -62,12 +62,19 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 		Instance:  inst.Domain,
 		Name:      s.Description,
 		FileIDs:   []string{},
-		Members:   []driveevents.DriveMember{},
+		Members:   s.driveMembers(inst),
 		At:        time.Now().UTC(),
 	}
 	if rule := s.FirstFilesRule(); rule != nil {
 		data.FileIDs = rule.Values
 	}
+	return publishEvent(inst, driveevents.DriveStateEvent, data)
+}
+
+// driveMembers are the members of a drive as its owner holds them, as
+// sharing.drive.state and a move into the drive name them.
+func (s *Sharing) driveMembers(inst *instance.Instance) []driveevents.DriveMember {
+	members := []driveevents.DriveMember{}
 	for i, m := range s.Members {
 		// The owner of a drive of an organisation is the organisation, not a person
 		if i == 0 && inst.IsOrganizationInstance() {
@@ -81,9 +88,9 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 		if m.Instance == "" && email == "" {
 			continue
 		}
-		data.Members = append(data.Members, driveevents.DriveMember{Member: m.Instance, Email: email, ReadOnly: m.ReadOnly, Status: m.Status})
+		members = append(members, driveevents.DriveMember{Member: m.Instance, Email: email, ReadOnly: m.ReadOnly, Status: m.Status})
 	}
-	return publishEvent(inst, driveevents.DriveStateEvent, data)
+	return members
 }
 
 // emitPointersInNewDrive tells that the pointers already in the folder of a

@@ -23,6 +23,9 @@ func TestFileChanged(t *testing.T) {
 	emit = func(_ prefixer.Prefixer, eventType string, data any) {
 		got = append(got, emitted{eventType, data.(*File)})
 	}
+	// The hooks the sharing package set: the other tests of the package need them
+	prevDriveOf, prevDriveName, prevDriveMembers := DriveOf, DriveName, DriveMembers
+	DriveMembers = nil
 	DriveOf = func(_ prefixer.Prefixer, doc *vfs.FileDoc) string {
 		if doc.DirID == "d2" {
 			return "drive-1"
@@ -40,7 +43,11 @@ func TestFileChanged(t *testing.T) {
 	DriveName = func(domain, sharingID string) string {
 		return map[string]string{"alice.example/drive-1": "Team", "bob.example/drive-9": "Nine"}[domain+"/"+sharingID]
 	}
-	t.Cleanup(func() { emit = Emit; DriveOf = nil; DriveName = nil; actorOfDomain = realActorOfDomain })
+	t.Cleanup(func() {
+		emit = Emit
+		DriveOf, DriveName, DriveMembers = prevDriveOf, prevDriveName, prevDriveMembers
+		actorOfDomain = realActorOfDomain
+	})
 	// The time of each write is checked once, then left out of the comparisons
 	timed := func() {
 		t.Helper()
