@@ -62,8 +62,9 @@ func (s *Sharing) EmitDriveState(inst *instance.Instance) error {
 		Instance:  inst.Domain,
 		Name:      s.Description,
 		FileIDs:   []string{},
-		Members:   s.driveMembers(inst),
-		At:        time.Now().UTC(),
+		// Taken before the list is read, as the time of the list
+		At:      time.Now().UTC(),
+		Members: s.driveMembers(inst),
 	}
 	if rule := s.FirstFilesRule(); rule != nil {
 		data.FileIDs = rule.Values
