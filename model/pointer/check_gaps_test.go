@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
+	"github.com/cozy/cozy-stack/pkg/couchdb"
+	"github.com/cozy/cozy-stack/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,6 +38,25 @@ func TestABatchWithoutFolderWritesNothingAtTheRoot(t *testing.T) {
 	f, err := FindByExternalID(inst, "gap")
 	require.NoError(t, err)
 	assert.Nil(t, f)
+}
+
+// The folder of a drive, as the Drive of a member shows it: without a folder in
+// the batch, the pointer still goes to the drive the member writes in.
+func TestABatchWithoutFolderIsStillRedirectedToTheDrive(t *testing.T) {
+	owner, _, team := ownedDrive(t)
+	member := testutils.NewSetup(t, t.Name()+"_member").GetTestInstance()
+	s, err := sharing.FindSharing(owner, "drive-famille")
+	require.NoError(t, err)
+	s.Members[1].Instance = "https://" + member.Domain
+	require.NoError(t, couchdb.UpdateDoc(owner, s))
+	require.NoError(t, couchdb.CreateNamedDocWithDB(member, &sharing.Sharing{
+		SID: s.SID, Drive: true, Active: true, Members: s.Members, Rules: s.Rules,
+	}))
+
+	b := &Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs"}
+	_, err = Apply(b, &Item{Op: OpEnsure, Instance: member.Domain, ExternalID: "redirected", Name: "R.docs-note", AsOf: time.Now().UTC(), DirID: team.ID()})
+	require.NoError(t, err)
+	assert.Len(t, pointersOf(t, owner, "redirected"), 1)
 }
 
 func TestAWantedNameIsTrimmedAsTheNameOfAnItem(t *testing.T) {

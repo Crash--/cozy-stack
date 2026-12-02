@@ -2713,6 +2713,7 @@ func instanceURL(c echo.Context) string {
 }
 
 func UpdateDirCozyMetadata(c echo.Context, dir *vfs.DirDoc) {
+	dir.MarkGesture(GestureOf(c))
 	fcm, _ := CozyMetadataFromClaims(c, false)
 	if dir.CozyMetadata == nil {
 		fcm.CreatedAt = dir.CreatedAt
@@ -2727,12 +2728,28 @@ func UpdateDirCozyMetadata(c echo.Context, dir *vfs.DirDoc) {
 	}
 }
 
-// MarkAuthor tells the file events who writes: a member of a shared drive
-// writing at its owner.
+// MarkAuthor tells the file events who writes.
 func MarkAuthor(c echo.Context, file *vfs.FileDoc) {
+	file.MarkGesture(GestureOf(c))
+}
+
+// GestureOf tells who makes a request: a member of a shared drive writing at
+// its owner, the owner by one of their apps or clients, whoever holds a link.
+func GestureOf(c echo.Context) vfs.Gesture {
 	if author, ok := middlewares.GetAuthor(c); ok {
-		file.MarkAuthor(vfs.Author{Instance: author.Instance, Email: author.Email})
+		return vfs.Gesture{By: vfs.ByMember, Author: &vfs.Author{Instance: author.Instance, Email: author.Email}}
 	}
+	pdoc, err := middlewares.GetPermission(c)
+	if err != nil {
+		return vfs.Gesture{}
+	}
+	switch pdoc.Type {
+	case permission.TypeWebapp, permission.TypeOauth, permission.TypeCLI:
+		return vfs.Gesture{By: vfs.ByOwner}
+	case permission.TypeShareByLink, permission.TypeSharePreview:
+		return vfs.Gesture{By: vfs.ByLink}
+	}
+	return vfs.Gesture{By: vfs.ByOther}
 }
 
 func UpdateFileCozyMetadata(c echo.Context, file *vfs.FileDoc, setUploadFields bool) {
