@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cozy/cozy-stack/model/driveevents"
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
 	"github.com/cozy/cozy-stack/model/sharing"
@@ -83,6 +84,10 @@ func (h *Handler) Handle(_ context.Context, d amqp.Delivery) error {
 	if err != nil {
 		return err
 	}
+	if !driveevents.IsPointerMime(b.Mime) {
+		// Its files are made, but nothing tells of them
+		log.Warnf("batch of %s with the mime %s, which is not in pointers.mimes", b.App, b.Mime)
+	}
 	var transient error
 	for i := range b.Items {
 		it := &b.Items[i]
@@ -106,7 +111,7 @@ func (h *Handler) Handle(_ context.Context, d amqp.Delivery) error {
 // permanentVFSErrors are the answers of the VFS that a redelivery cannot change.
 var permanentVFSErrors = []error{
 	vfs.ErrParentDoesNotExist, vfs.ErrParentInTrash, vfs.ErrForbiddenDocMove,
-	vfs.ErrIllegalFilename, vfs.ErrIllegalPath, vfs.ErrFileInTrash, os.ErrExist,
+	vfs.ErrIllegalFilename, vfs.ErrIllegalPath, vfs.ErrIllegalMime, vfs.ErrFileInTrash, os.ErrExist,
 }
 
 // Apply applies one item, under a lock on its document on its instance. An
@@ -153,7 +158,7 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 				redirected := *it
 				// The fileId names a file of this instance, none of the owner
 				redirected.Instance, redirected.Member, redirected.Role, redirected.FileID = owner, inst.Domain, "", ""
-				if redirected.Fallback == nil {
+				if redirected.Fallback == nil && b.Folder != "" {
 					redirected.Fallback = &Fallback{Instance: inst.Domain, Folder: b.Folder}
 				}
 				return apply(b, &redirected)
@@ -161,6 +166,9 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 			log.WithDomain(inst.Domain).Warnf("ensure %s: folder %s is gone", it.ExternalID, it.DirID)
 			if it.Fallback != nil {
 				return applyFallback(b, it)
+			}
+			if b.Folder == "" {
+				return "", fmt.Errorf("%w: the folder %s is gone, and the batch names none", errDefinitive, it.DirID)
 			}
 			it.DirID, it.Member, it.Scope = "", "", ""
 		}

@@ -333,7 +333,7 @@ func IsPointer(doc *vfs.FileDoc) bool {
 		return false
 	}
 	id, _ := doc.Metadata[ExternalIDKey].(string)
-	return id != "" && isPointerMime(doc.Mime)
+	return id != "" && IsPointerMime(doc.Mime)
 }
 
 // commonMimes are the mimes a file gets from a common extension, or from no
@@ -348,7 +348,8 @@ var pointerMimes = func() []string {
 	return nil
 }
 
-func isPointerMime(mime string) bool {
+// IsPointerMime tells if a mime is one of the pointer files of the config.
+func IsPointerMime(mime string) bool {
 	if commonMimes[mime] {
 		return false
 	}

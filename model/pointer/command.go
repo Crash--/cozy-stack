@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/rabbitmq"
@@ -183,6 +184,7 @@ func (it *Item) check(b *Batch) error {
 		kept := it.Wanted[:0]
 		for _, w := range it.Wanted {
 			w.ExternalID = strings.TrimSpace(w.ExternalID)
+			w.Name = strings.TrimSpace(w.Name)
 			if w.ExternalID == "" || w.Name == "" || strings.ContainsAny(w.Name, "/\x00") {
 				return fmt.Errorf("invalid wanted %q %q", w.ExternalID, w.Name)
 			}
@@ -216,8 +218,12 @@ func (it *Item) check(b *Batch) error {
 const MaxAsOfSkew = 5 * time.Minute
 
 // validFolder tells if a folder is one name under the root, and no folder of
-// the system (the trash, the apps).
+// the system (the trash, the apps). Without invisible characters: CouchDB
+// ignores them when it compares a path, and would find another folder.
 func validFolder(name string) bool {
+	if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+		return false
+	}
 	return name != "" && name != "." && name != ".." && strings.TrimSpace(name) == name &&
 		!strings.ContainsAny(name, vfs.ForbiddenFilenameChars) && !strings.HasPrefix(name, ".cozy_")
 }
