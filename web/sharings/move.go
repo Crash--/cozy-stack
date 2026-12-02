@@ -155,12 +155,20 @@ func MoveHandler(c echo.Context) error {
 
 	moveDirectory := req.Source.DirID != ""
 
-	// The person who moves is the owner of the calling instance: when the file
-	// leaves the instance of someone else, the events name her as the author
-	if sourceInstance == nil || sourceInstance.Domain != inst.Domain {
+	// The person who moves is the owner of the calling instance: on the instance
+	// of someone else, the events name her as the author. A konnector or a link
+	// is nobody there either.
+	mover := moveGestures{here: files.GestureOf(c)}
+	mover.elsewhere = mover.here
+	if mover.here.By == vfs.ByOwner {
 		email, _ := inst.SettingsEMail()
-		middlewares.SetAuthor(c, &middlewares.Author{Instance: inst.PageURL("", nil), Email: email})
+		author := &vfs.Author{Instance: inst.PageURL("", nil), Email: email}
+		mover.elsewhere = vfs.Gesture{By: vfs.ByMember, Author: author}
+		if sourceInstance == nil || sourceInstance.Domain != inst.Domain {
+			middlewares.SetAuthor(c, &middlewares.Author{Instance: author.Instance, Email: author.Email})
+		}
 	}
+	c.Set(contextMoveGestures, mover)
 
 	if moveDirectory && !req.Copy && sourceInstance != nil {
 		dir, err := sourceInstance.VFS().DirByID(req.Source.DirID)
@@ -411,6 +419,7 @@ func moveDirSameStack(c echo.Context, srcInst *instance.Instance, destInst *inst
 		if err != nil {
 			return err
 		}
+		srcRoot.MarkGesture(files.GestureOf(c))
 		newDir, err := vfs.ModifyDirMetadata(srcInst.VFS(), srcRoot, patch)
 		if err != nil {
 			return files.WrapVfsError(err)
@@ -471,7 +480,7 @@ func moveDirSameStack(c echo.Context, srcInst *instance.Instance, destInst *inst
 		// but for the pointers: their source is destroyed as the move of a
 		// file, so that the consumers of the file events are told where it went
 		files.MarkAuthor(c, f)
-		newFileDoc, err := moveFileSameStackCore(srcInst, destInst, f, destParentID, !copy && driveevents.IsPointer(f), copy)
+		newFileDoc, err := moveFileSameStackCore(c, srcInst, destInst, f, destParentID, !copy && driveevents.IsPointer(f), copy)
 		if err != nil {
 			return err
 		}
@@ -494,13 +503,30 @@ func moveDirSameStack(c echo.Context, srcInst *instance.Instance, destInst *inst
 	return jsonapi.Data(c, http.StatusCreated, obj, nil)
 }
 
+const contextMoveGestures = "move-gestures"
+
+// moveGestures is who makes a move request, on the instance of the request and
+// on another, read once: a folder may hold thousands of files.
+type moveGestures struct{ here, elsewhere vfs.Gesture }
+
+// gestureAt tells who makes a move request, for the writes at an instance: its
+// owner on the instance of the request, a member of their drive on another.
+func gestureAt(c echo.Context, inst *instance.Instance) vfs.Gesture {
+	mover, _ := c.Get(contextMoveGestures).(moveGestures)
+	if middlewares.GetInstance(c).Domain != inst.Domain {
+		return mover.elsewhere
+	}
+	return mover.here
+}
+
 // moveFileSameStackCore performs the actual file move between two instances on the same stack.
 // It returns the newly created destination file document.
-func moveFileSameStackCore(srcInst *instance.Instance, destInst *instance.Instance, srcFile *vfs.FileDoc, destDirID string, deleteSource, copy bool) (*vfs.FileDoc, error) {
+func moveFileSameStackCore(c echo.Context, srcInst *instance.Instance, destInst *instance.Instance, srcFile *vfs.FileDoc, destDirID string, deleteSource, copy bool) (*vfs.FileDoc, error) {
 	newFileDoc, err := createFileDocFromSource(srcFile, destDirID, copy)
 	if err != nil {
 		return nil, files.WrapVfsError(err)
 	}
+	newFileDoc.MarkGesture(gestureAt(c, destInst))
 
 	// Check for name conflicts and resolve automatically
 	oldName := newFileDoc.DocName
@@ -554,7 +580,7 @@ func moveFileSameStack(c echo.Context, srcInst *instance.Instance, destInst *ins
 		return jsonapi.Data(c, http.StatusCreated, obj, nil)
 	}
 	deleteSource := !copy
-	newFileDoc, err := moveFileSameStackCore(srcInst, destInst, srcFile, dirID, deleteSource, copy)
+	newFileDoc, err := moveFileSameStackCore(c, srcInst, destInst, srcFile, dirID, deleteSource, copy)
 	if err != nil {
 		return err
 	}

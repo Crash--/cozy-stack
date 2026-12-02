@@ -352,6 +352,15 @@ CloudEvents read by other apps, with the event type as routing key and
     the routes `/sharings/drives/:id/…`), the member (`instance`, and `email`
     in the sharing); absent for a write of the owner, whose `actor` is the
     owner of the instance, or of the service;
+  - `by`: who made the write: `owner` (of the instance, by one of their apps
+    or clients), `member` (the `author`), `link` or `other` (any other token).
+    Absent, nobody is named (a replication, a worker): it is not a gesture of
+    the owner. A gesture on a folder names the same person for its pointers.
+    A konnector or a link of a member names no member: it is `other` on the
+    instance of the owner. When that instance is on another stack, it only sees
+    the drive token, and names the member;
+  - `creation_proof`: on a `created`, the `proof` of the command that created
+    the file, see below;
   - `drive_id` and `drive_name`: the shared drive of the instance holding the
     file;
   - `drive_members` and `drive_members_at`: on a `moved` into another shared
@@ -734,7 +743,9 @@ on any instances, by batches of at most 200 items:
   pointer goes to `dirId` only if `member` is a ready member with write access
   of a shared drive of the instance holding `dirId`; else the item is applied
   to `fallback`. With `onlyIfExists`, it updates the pointer but never creates
-  one.
+  one. With `proof`, the event of the creation of the pointer in `dirId` brings
+  it back as `creation_proof`. It is not stored on the file, only in the
+  job that publishes the event (`io.cozy.jobs`), and lost when the pointer exists, or goes to `fallback` or `folder`.
 - `remove` destroys the pointer, `trash` and `restore` move it in and out of
   the trash. Each write names `app` in `cozyMetadata.updatedByApps`.
 - `asOf` is when the service read what the command brings. The Stack keeps

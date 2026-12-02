@@ -760,6 +760,7 @@ func (c *couchdbIndexer) setTrashedForFilesInsideDir(doc *DirDoc, trashed bool) 
 				file.fullpath = fullpath
 			}
 			file.Trashed = trashed
+			file.gesture = doc.gesture
 			files = append(files, file)
 			olddocs = append(olddocs, cloned)
 		}

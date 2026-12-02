@@ -118,6 +118,7 @@ func (s *Sharing) emitPointersInNewDrive(inst *instance.Instance) {
 			before[sid] = path
 		}
 	}
+	root.MarkGesture(s.gesture)
 	if err := driveevents.EmitDriveChanges(inst, root, root.Fullpath, before, after); err != nil {
 		inst.Logger().WithNamespace("sharing").Errorf("Cannot tell the pointers of the new drive %s: %s", s.SID, err)
 	}

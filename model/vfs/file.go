@@ -69,7 +69,9 @@ type FileDoc struct {
 	copiedFrom *FileRef
 	movedTo    *FileRef
 	movedFrom  *FileRef
-	author     *Author
+	gesture    Gesture
+	// The proof of the command that creates it: lost by any copy of the doc
+	creationProof string
 
 	// NOTE: Do not forget to propagate changes made to this structure to the
 	// structure DirOrFileDoc in model/vfs/vfs.go and client/files.go.
@@ -97,13 +99,6 @@ type Author struct {
 	Instance string
 	Email    string
 }
-
-// MarkAuthor records who makes the write of this file, for FileChanged: it is
-// set for a member of a shared drive writing at its owner, and never stored.
-func (f *FileDoc) MarkAuthor(a Author) { f.author = &a }
-
-// Author returns the member who makes the write of this file, if marked.
-func (f *FileDoc) Author() *Author { return f.author }
 
 // MarkMovedFrom records that this new file is the arrival of a move from
 // another instance, whose source tells the move: the creation is no event.
@@ -147,6 +142,7 @@ func (f *FileDoc) DocType() string { return consts.Files }
 // Clone implements couchdb.Doc
 func (f *FileDoc) Clone() couchdb.Doc {
 	cloned := *f
+	cloned.creationProof = ""
 	cloned.MD5Sum = make([]byte, len(f.MD5Sum))
 	copy(cloned.MD5Sum, f.MD5Sum)
 	cloned.Tags = make([]string, len(f.Tags))
@@ -441,7 +437,7 @@ func ModifyFileMetadata(fs VFS, olddoc *FileDoc, patch *DocPatch) (*FileDoc, err
 	}
 	newdoc.ReferencedBy = olddoc.ReferencedBy
 	newdoc.CozyMetadata = olddoc.CozyMetadata
-	newdoc.author = olddoc.author
+	newdoc.gesture = olddoc.gesture
 	newdoc.InternalID = olddoc.InternalID
 	if newdoc.CozyMetadata != nil && patch.CozyMetadata.Favorite != nil {
 		newdoc.CozyMetadata.Favorite = *patch.CozyMetadata.Favorite

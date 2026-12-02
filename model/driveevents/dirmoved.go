@@ -54,6 +54,9 @@ type dirMoved struct {
 	DirID   string `json:"dir_id"`
 	OldPath string `json:"old_path"`
 	NewPath string `json:"new_path"`
+	// Who moved the folder: read nowhere else at the retry
+	By     string      `json:"by,omitempty"`
+	Author *vfs.Author `json:"author,omitempty"`
 }
 
 func dirChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.DirDoc) {
@@ -71,7 +74,8 @@ func dirChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.DirDoc) {
 	if sys == nil || !config.GetConfig().RabbitMQ.Enabled {
 		return
 	}
-	msg, err := job.NewMessage(dirMoved{DirID: newdoc.DocID, OldPath: olddoc.Fullpath, NewPath: newdoc.Fullpath})
+	g := newdoc.Gesture()
+	msg, err := job.NewMessage(dirMoved{DirID: newdoc.DocID, OldPath: olddoc.Fullpath, NewPath: newdoc.Fullpath, By: g.By, Author: g.Author})
 	if err == nil {
 		_, err = sys.PushJob(db, &job.JobRequest{WorkerType: DirMovedWorkerType, Message: msg})
 	}
@@ -123,6 +127,7 @@ func workDirMoved(ctx *job.TaskContext) error {
 	if dir.Fullpath != msg.NewPath || DriveRoots == nil {
 		return nil
 	}
+	dir.MarkGesture(vfs.Gesture{By: msg.By, Author: msg.Author})
 	return emitDirMoved(ctx.Instance, msg.OldPath, dir)
 }
 
@@ -131,7 +136,8 @@ func workDirMoved(ctx *job.TaskContext) error {
 // oldPath, and the roots of the drives were those of before. It writes
 // cozyMetadata.updatedAt of each of these pointers, so that a sync read before
 // does not take them for the copies of nobody. A failure before the write is
-// returned, and nothing was told: the caller can do it again.
+// returned, and nothing was told: the caller can do it again. The gesture is
+// the one of the folder.
 func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, before, after map[string]string) error {
 	if driveAt(before, oldPath+"/x") == driveAt(after, dir.Fullpath+"/x") {
 		return nil
@@ -179,6 +185,7 @@ func EmitDriveChanges(db prefixer.Prefixer, dir *vfs.DirDoc, oldPath string, bef
 	for _, m := range changed {
 		ref := &vfs.FileRef{ID: m.file.ID(), Instance: db.DomainName(), DirID: m.file.DirID, DriveID: m.from}
 		data := fileDataIn(db, m.file, ref, m.to, "")
+		data.told(dir.Gesture())
 		if _, ok := names[m.to]; !ok {
 			names[m.to] = driveName(db.DomainName(), m.to)
 		}

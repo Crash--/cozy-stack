@@ -138,7 +138,8 @@ func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
 	meta := vfs.Metadata{ExternalIDKey: "doc-1"}
 	file := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
 	trashed := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta, Trashed: true}
-	trashed.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
+	byBob := vfs.Gesture{By: vfs.ByMember, Author: &vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"}}
+	trashed.MarkGesture(byBob)
 
 	fileChanged(db, file, trashed)
 	fileChanged(db, trashed, file)
@@ -151,9 +152,10 @@ func TestAFileEventNamesTheMemberWhoWroteIt(t *testing.T) {
 	got = nil
 	leaving := &vfs.FileDoc{DocID: "f1", DocName: "a.docs-note", DirID: "d1", Mime: pointerMime, Metadata: meta}
 	leaving.MarkMovedTo(vfs.FileRef{ID: "f9", Instance: "bob.example", DirID: "d9"})
-	leaving.MarkAuthor(vfs.Author{Instance: "https://bob.example", Email: "bob@example.net"})
+	leaving.MarkGesture(byBob)
 	fileChanged(db, leaving, nil)
 	require.Len(t, got, 1)
+	assert.Equal(t, vfs.ByMember, got[0].By)
 	assert.Equal(t, &Author{Instance: "https://bob.example", Email: "bob@example.net"}, got[0].Author)
 }
 

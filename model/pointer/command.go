@@ -88,6 +88,9 @@ type Item struct {
 	// AsOf is when the service read the state this command brings: an older
 	// command than the last one applied to the pointer changes nothing.
 	AsOf time.Time `json:"asOf"`
+	// Proof, on an ensure with a dirId, is told by the event of the creation of
+	// the file in that folder, and by no other. It is not stored.
+	Proof string `json:"proof,omitempty"`
 	// Scope and Wanted are the state a sync brings: every pointer of the scope
 	// not in Wanted goes. On another item, Scope tells where to look for the
 	// pointer when it has no fileId.

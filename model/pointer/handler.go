@@ -170,7 +170,7 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 			if b.Folder == "" {
 				return "", fmt.Errorf("%w: the folder %s is gone, and the batch names none", errDefinitive, it.DirID)
 			}
-			it.DirID, it.Member, it.Scope = "", "", ""
+			it.DirID, it.Member, it.Scope, it.Proof = "", "", "", ""
 		}
 	}
 	if it.Op == OpEnsure && it.Member != "" && it.DirID != "" {
@@ -251,7 +251,7 @@ func applyFallback(b *Batch, it *Item) (Outcome, error) {
 	fb := *it
 	// The fileId names a file of the first instance: on the fallback one the
 	// pointer is found by its externalId, else each redelivery would write one more
-	fb.Instance, fb.DirID, fb.Member, fb.Scope, fb.Fallback, fb.FileID = it.Fallback.Instance, "", "", "", nil, ""
+	fb.Instance, fb.DirID, fb.Member, fb.Scope, fb.Fallback, fb.FileID, fb.Proof = it.Fallback.Instance, "", "", "", nil, "", ""
 	fbBatch := *b
 	fbBatch.Folder = it.Fallback.Folder
 	return apply(&fbBatch, &fb)
@@ -303,6 +303,9 @@ func Ensure(inst *instance.Instance, b *Batch, it *Item, file *vfs.FileDoc) (*vf
 	doc.CozyMetadata = vfs.NewCozyMetadata(inst.PageURL("/", nil))
 	doc.CozyMetadata.CreatedByApp = b.App
 	doc.CozyMetadata.UpdatedByApp(&metadata.UpdatedByAppEntry{Slug: b.App, Date: now, Instance: inst.PageURL("/", nil)})
+	if it.DirID != "" {
+		doc.MarkCreationProof(it.Proof)
+	}
 	doc.DocName = uniqueName(fs, dirID, doc.DocName)
 	f, err := fs.CreateFile(doc, nil)
 	if err != nil {

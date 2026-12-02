@@ -166,6 +166,7 @@ func createDriveFromContacts(c echo.Context, inst *instance.Instance, obj *jsona
 	roGroupIDs, roContactIDs, roEmails := extractRecipients(obj, "read_only_recipients")
 
 	// Create the sharing document first (drives can be created without recipients)
+	newSharing.MarkGesture(files.GestureOf(c))
 	if _, err = newSharing.Create(inst); err != nil {
 		return wrapErrors(err)
 	}
@@ -299,6 +300,7 @@ func createDriveForMember(c echo.Context, owner *instance.Instance, parent *shar
 		return wrapDriveRootErrors(err)
 	}
 	newSharing.OrgDrive = owner.IsOrganizationInstance()
+	newSharing.MarkGesture(files.GestureOf(c))
 	if _, err = newSharing.Create(owner); err != nil {
 		return wrapErrors(err)
 	}
@@ -1765,6 +1767,9 @@ func proxyWithLinkMutationGuard(fn func(c echo.Context, inst *instance.Instance,
 			if !needsAuth {
 				middlewares.SetActor(c, &middlewares.Actor{Kind: vfs.TrashedByKindAnonymousShare})
 			}
+			// Read from the token of the request, before the drive token takes
+			// its place: a konnector or a link of the member is not the member
+			byPerson := files.GestureOf(c).By == vfs.ByOwner
 			c.Request().Header.Set(echo.HeaderAuthorization, "Bearer "+token)
 			middlewares.ForcePermission(c, nil)
 			c.Set("claims", nil)
@@ -1783,7 +1788,7 @@ func proxyWithLinkMutationGuard(fn func(c echo.Context, inst *instance.Instance,
 				return err
 			}
 			SetSharedDriveMember(c, ownerMember)
-			if ownerMember != nil {
+			if ownerMember != nil && byPerson {
 				middlewares.SetAuthor(c, &middlewares.Author{Instance: ownerMember.Instance, Email: ownerMember.Email})
 			}
 			if err := guardSharedDriveRouteForMember(c, owner, ownerSharing); err != nil {

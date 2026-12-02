@@ -89,6 +89,13 @@ type File struct {
 	// Author is the member of a shared drive who made the write at its owner,
 	// absent for a write of the owner or of the service.
 	Author *Author `json:"author,omitempty"`
+	// By tells who made the write: the owner of the instance, a member of a
+	// drive (the Author), a link, or other. Absent, nobody is named: it is not
+	// a gesture of the owner.
+	By string `json:"by,omitempty"`
+	// CreationProof is the proof of the command that created the file, on the
+	// event of that creation only.
+	CreationProof string `json:"creation_proof,omitempty"`
 	// DriveID is the shared drive of this instance holding the file, if any,
 	// and DriveName its name.
 	DriveID   string `json:"drive_id,omitempty"`
@@ -368,7 +375,9 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 		if from := newdoc.CopiedFrom(); from != nil {
 			emit(db, FileCopied, fileData(db, newdoc, from))
 		} else {
-			emit(db, FileCreated, fileData(db, newdoc, nil))
+			created := fileData(db, newdoc, nil)
+			created.CreationProof = newdoc.CreationProof()
+			emit(db, FileCreated, created)
 		}
 	case newdoc == nil:
 		if to := olddoc.MovedTo(); to != nil {
@@ -377,7 +386,7 @@ func fileChanged(db prefixer.Prefixer, olddoc, newdoc *vfs.FileDoc) {
 			if actor == nil {
 				actor = actorOfDomain(to.Instance)
 			}
-			arrived := &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, Author: moved.Author, From: moved}
+			arrived := &File{ID: to.ID, Instance: to.Instance, DirID: to.DirID, DriveID: to.DriveID, DriveName: driveName(to.Instance, to.DriveID), UpdatedAt: moved.UpdatedAt, Name: olddoc.DocName, Mime: olddoc.Mime, Metadata: olddoc.Metadata, Actor: actor, By: moved.By, Author: moved.Author, From: moved}
 			// Published in the stream of the organisation it left: the members of
 			// a drive of another organisation stay out of it
 			if orgOf(db) == orgOfDomain(to.Instance) {
@@ -437,9 +446,7 @@ func fileDataIn(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef, drive
 	}
 	f.WrittenBy = writtenBy(doc, now)
 	f.Actor = actorOf(db)
-	if a := doc.Author(); a != nil {
-		f.Author = &Author{Instance: a.Instance, Email: a.Email}
-	}
+	f.told(doc.Gesture())
 	if from != nil {
 		f.From = &File{ID: from.ID, Instance: from.Instance, DirID: from.DirID, DriveID: from.DriveID, UpdatedAt: now}
 		if f.From.Instance == "" {
@@ -447,6 +454,14 @@ func fileDataIn(db prefixer.Prefixer, doc *vfs.FileDoc, from *vfs.FileRef, drive
 		}
 	}
 	return f
+}
+
+// told names who makes the write.
+func (f *File) told(g vfs.Gesture) {
+	f.By, f.Author = g.By, nil
+	if g.Author != nil {
+		f.Author = &Author{Instance: g.Author.Instance, Email: g.Author.Email}
+	}
 }
 
 func linkChanged(db prefixer.Prefixer, change string, p *permission.Permission) {
