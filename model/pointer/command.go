@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/rabbitmq"
 )
 
@@ -120,7 +122,7 @@ func ParseBatch(body []byte) (*Batch, error) {
 	}
 	b.App = strings.TrimSpace(b.App)
 	b.Mime = strings.TrimSpace(b.Mime)
-	b.Folder = strings.Trim(strings.TrimSpace(b.Folder), "/")
+	b.Folder = trimFolder(b.Folder)
 	switch {
 	case b.App == "":
 		return nil, malformed("missing app")
@@ -154,13 +156,14 @@ func (it *Item) check(b *Batch) error {
 		return fmt.Errorf("asOf %s out of range", it.AsOf)
 	}
 	if it.Fallback != nil {
-		it.Fallback.Folder = strings.Trim(strings.TrimSpace(it.Fallback.Folder), "/")
+		it.Fallback.Folder = trimFolder(it.Fallback.Folder)
 		if !validFolder(it.Fallback.Folder) {
 			return fmt.Errorf("invalid fallback folder %q", it.Fallback.Folder)
 		}
 	}
-	// The batch is shared by the instances applied in parallel: never written here
-	folder := strings.Trim(strings.TrimSpace(b.Folder), "/")
+	// Checked as it is used: the batch is shared by the instances applied in
+	// parallel, ParseBatch trimmed it and nothing writes it here
+	folder := b.Folder
 	if folder != "" && !validFolder(folder) {
 		return fmt.Errorf("invalid folder %q", b.Folder)
 	}
@@ -215,8 +218,13 @@ const MaxAsOfSkew = 5 * time.Minute
 // validFolder tells if a folder is one name under the root, and no folder of
 // the system (the trash, the apps).
 func validFolder(name string) bool {
-	return name != "" && name != "." && name != ".." &&
-		!strings.ContainsAny(name, "/\x00") && !strings.HasPrefix(name, ".cozy_")
+	return name != "" && name != "." && name != ".." && strings.TrimSpace(name) == name &&
+		!strings.ContainsAny(name, vfs.ForbiddenFilenameChars) && !strings.HasPrefix(name, ".cozy_")
+}
+
+// trimFolder takes the spaces and the slashes around a folder, in any order.
+func trimFolder(name string) string {
+	return strings.TrimFunc(name, func(r rune) bool { return r == '/' || unicode.IsSpace(r) })
 }
 
 func malformed(format string, args ...any) error {

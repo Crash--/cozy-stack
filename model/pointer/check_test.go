@@ -1,6 +1,7 @@
 package pointer
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -30,8 +31,30 @@ func TestTheFolderOfABatchIsOneNameUnderTheRoot(t *testing.T) {
 		assert.Error(t, checkedEnsure("Docs", asOf, &Fallback{Instance: "alice.example.net", Folder: fb}), "fallback folder %q", fb)
 	}
 	assert.NoError(t, checkedEnsure("Docs", asOf, nil))
-	assert.NoError(t, checkedEnsure("/Docs/", asOf, nil), "a slash around one name is no other folder")
 	assert.NoError(t, checkedEnsure("Docs", asOf, &Fallback{Instance: "alice.example.net", Folder: "Docs"}))
+	for _, padded := range []string{" Docs", "Docs ", "Docs\n", "/Docs/"} {
+		assert.Error(t, checkedEnsure(padded, asOf, nil), "folder %q, used as it is", padded)
+	}
+}
+
+// The folder checked is the one the pointers go to, and so is the fallback's
+func TestTheFolderCheckedIsTheOneUsed(t *testing.T) {
+	asOf := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	for _, folder := range []string{"Docs", "/Docs/", " Docs ", "Docs /", "/ Docs", "/ /Docs", "Docs\n/", " / Docs / \t/ "} {
+		body, err := json.Marshal(map[string]any{
+			"app": "docs-side-service", "mime": "application/vnd.twake.docs", "folder": folder,
+			"items": []any{map[string]any{
+				"op": OpEnsure, "instance": "bob.example.net", "externalId": "0b85f827", "name": "Plan.docs-note", "asOf": asOf,
+				"dirId": "b6108553", "member": "alice.example.net", "fallback": map[string]any{"instance": "alice.example.net", "folder": folder},
+			}},
+		})
+		require.NoError(t, err)
+		b, err := ParseBatch(body)
+		require.NoError(t, err)
+		require.NoError(t, b.Items[0].check(b), "folder %q", folder)
+		assert.Equal(t, "Docs", b.Folder, "folder %q", folder)
+		assert.Equal(t, "Docs", b.Items[0].Fallback.Folder, "fallback folder %q", folder)
+	}
 }
 
 // 15 and 08: an asOf is a read time of the service: never far ahead of the
@@ -66,8 +89,10 @@ func TestASyncWantsEachDocumentOnce(t *testing.T) {
 
 // The batch is shared by the instances applied in parallel: check never writes it
 func TestCheckLeavesTheBatchAlone(t *testing.T) {
-	b := &Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs", Folder: "/Docs/"}
-	it := &Item{Op: OpEnsure, Instance: "bob.example.net", ExternalID: "0b85f827", Name: "Plan.docs-note", AsOf: time.Now().UTC()}
-	require.NoError(t, it.check(b))
-	assert.Equal(t, "/Docs/", b.Folder)
+	for _, folder := range []string{"Docs", "/Docs/"} {
+		b := &Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs", Folder: folder}
+		it := &Item{Op: OpEnsure, Instance: "bob.example.net", ExternalID: "0b85f827", Name: "Plan.docs-note", AsOf: time.Now().UTC()}
+		_ = it.check(b)
+		assert.Equal(t, folder, b.Folder)
+	}
 }
