@@ -1,12 +1,20 @@
 package sharing
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
 	"testing"
 
+	"github.com/cozy/cozy-stack/client/request"
 	"github.com/cozy/cozy-stack/model/contact"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
 	"github.com/cozy/cozy-stack/pkg/config/config"
+	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
+	"github.com/cozy/cozy-stack/pkg/safehttp"
 	"github.com/cozy/cozy-stack/tests/testutils"
 	"github.com/stretchr/testify/require"
 )
@@ -166,7 +174,7 @@ func TestIsTrustedMember(t *testing.T) {
 				map[string]interface{}{"address": "charlie@external.com"},
 			}
 			require.NoError(t, couchdb.CreateDoc(inst, c))
-			require.NoError(t, c.MarkAsTrusted(inst))
+			require.NoError(t, c.MarkAsTrusted(inst, "https://charlie.external.com/"))
 
 			inst.Domain = "alice.example.com"
 			member := &Member{
@@ -176,6 +184,53 @@ func TestIsTrustedMember(t *testing.T) {
 
 			// No domain trust, but contact is trusted
 			require.True(t, IsTrustedMember(inst, member))
+
+			// The email is known, but not this instance
+			for _, spoofed := range []string{
+				"https://evil.example.org",
+				"http://charlie.external.com",
+				"https://charlie.external.com:8443",
+				"https://charlie.external.com@evil.example.org",
+				"charlie.external.com",
+			} {
+				require.False(t, IsTrustedMember(inst, &Member{Email: "charlie@external.com", Instance: spoofed}), spoofed)
+			}
+
+			// After a move, the old instance is no longer trusted, and the new one
+			// is not trusted yet. The others are kept.
+			require.NoError(t, c.MarkAsTrusted(inst, "https://second.example.org"))
+			// The move is learned from a redirect, before the token is refreshed
+			moved := &Member{Email: "charlie@external.com", Instance: "https://charlie.external.com"}
+			res := &http.Response{StatusCode: http.StatusUnauthorized, Request: &http.Request{URL: &url.URL{Scheme: "https", Host: "moved.example.org"}}}
+			opts := &request.Options{Domain: "charlie.external.com", Headers: request.Headers{}}
+			_, err := RefreshToken(inst, res, nil, &Sharing{}, moved, &Credentials{}, opts, nil)
+			require.ErrorIs(t, err, ErrNoOAuthClient)
+			require.Equal(t, "https://moved.example.org", moved.Instance)
+			require.False(t, IsTrustedMember(inst, member))
+			require.False(t, IsTrustedMember(inst, &Member{Email: "charlie@external.com", Instance: "https://moved.example.org"}))
+			require.True(t, IsTrustedMember(inst, &Member{Email: "charlie@external.com", Instance: "https://second.example.org"}))
+		})
+
+		t.Run("trusted before the instances were kept", func(t *testing.T) {
+			c := contact.New()
+			c.M["email"] = []interface{}{
+				map[string]interface{}{"address": "erin@external.com"},
+			}
+			c.M[contact.TrustedForSharingKey] = true
+			require.NoError(t, couchdb.CreateDoc(inst, c))
+			member := &Member{Email: "erin@external.com", Instance: "https://erin.external.com"}
+			require.False(t, IsTrustedMember(inst, member))
+
+			// The Cozy URL of the contact can be set by other people.
+			PersistInstanceURL(inst, "erin@external.com", "https://erin.external.com")
+			require.False(t, IsTrustedMember(inst, member))
+
+			// Accepting a sharing is enough, whatever the address
+			other := &Member{Email: "erin@external.com", Instance: "https://files.erin.example:8443"}
+			markSenderContactTrusted(inst, member)
+			markSenderContactTrusted(inst, other)
+			require.True(t, IsTrustedMember(inst, member))
+			require.True(t, IsTrustedMember(inst, other))
 		})
 
 		t.Run("member without email cannot be contact-trusted", func(t *testing.T) {
@@ -315,4 +370,105 @@ func TestMarkSenderContactTrusted(t *testing.T) {
 	c, err = contact.FindByEmail(recipient, member.Email)
 	require.NoError(t, err)
 	require.True(t, c.IsTrusted())
+}
+
+func TestAutoAcceptOfAReplacedRequest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+	config.UseTestFile(t)
+	testutils.NeedCouchdb(t)
+	require.NoError(t, safehttp.SetTrustedPrivateNetworks([]string{"127.0.0.0/8"}))
+	t.Cleanup(func() { _ = safehttp.SetTrustedPrivateNetworks(nil) })
+	cfg := config.GetConfig()
+	prevContexts := cfg.Contexts
+	cfg.Contexts = map[string]interface{}{
+		config.DefaultInstanceContext: map[string]interface{}{
+			"sharing": map[string]interface{}{
+				"auto_accept_trusted": true,
+				"trusted_domains":     []interface{}{"trusted.example.org"},
+			},
+		},
+	}
+	t.Cleanup(func() { cfg.Contexts = prevContexts })
+	inst := testutils.NewSetup(t, t.Name()).GetTestInstance()
+
+	var requests atomic.Int32
+	sender := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(sender.Close)
+
+	request := func(instanceURL string) *Sharing {
+		return &Sharing{
+			SID:         "replaced",
+			Drive:       true,
+			Rules:       []Rule{{Title: "drive", DocType: consts.Files, Values: []string{"dir"}}},
+			Members:     []Member{{Status: MemberStatusOwner, Instance: instanceURL}, {Status: MemberStatusReady}},
+			Credentials: []Credentials{{State: "state"}},
+		}
+	}
+	// The job was queued for the first request, which is then replaced.
+	require.NoError(t, request("https://trusted.example.org").CreateRequest(inst))
+	require.NoError(t, request(sender.URL).CreateRequest(inst))
+	require.NoError(t, HandleAutoAccept(inst, &AutoAcceptMsg{SharingID: "replaced", State: "state"}))
+	require.Zero(t, requests.Load())
+	s, err := FindSharing(inst, "replaced")
+	require.NoError(t, err)
+	require.False(t, s.Active)
+
+	// The same request is answered when its sender is trusted.
+	cfg.Contexts[config.DefaultInstanceContext].(map[string]interface{})["sharing"].(map[string]interface{})["trusted_domains"] = []interface{}{"127.0.0.1"}
+	require.Error(t, HandleAutoAccept(inst, &AutoAcceptMsg{SharingID: "replaced", State: "state"}))
+	require.Equal(t, int32(1), requests.Load())
+}
+
+func TestAutoAcceptOfATrustedContact(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+	config.UseTestFile(t)
+	testutils.NeedCouchdb(t)
+	require.NoError(t, safehttp.SetTrustedPrivateNetworks([]string{"127.0.0.0/8"}))
+	t.Cleanup(func() { _ = safehttp.SetTrustedPrivateNetworks(nil) })
+	cfg := config.GetConfig()
+	prevContexts := cfg.Contexts
+	cfg.Contexts = map[string]interface{}{
+		config.DefaultInstanceContext: map[string]interface{}{
+			"sharing": map[string]interface{}{"auto_accept_trusted": true, "auto_accept_trusted_contacts": true},
+		},
+	}
+	t.Cleanup(func() { cfg.Contexts = prevContexts })
+	inst := testutils.NewSetup(t, t.Name()).GetTestInstance()
+
+	var requests atomic.Int32
+	newSender := func() *httptest.Server {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	known, other := newSender(), newSender()
+	c := contact.New()
+	c.M["email"] = []interface{}{map[string]interface{}{"address": "bob@example.org"}}
+	require.NoError(t, couchdb.CreateDoc(inst, c))
+	require.NoError(t, c.MarkAsTrusted(inst, known.URL))
+
+	for i, sender := range []string{other.URL, known.URL} {
+		id := fmt.Sprintf("from-contact-%d", i)
+		s := &Sharing{
+			SID:         id,
+			Drive:       true,
+			Rules:       []Rule{{Title: "drive", DocType: consts.Files, Values: []string{"dir"}}},
+			Members:     []Member{{Status: MemberStatusOwner, Email: "bob@example.org", Instance: sender}, {Status: MemberStatusReady}},
+			Credentials: []Credentials{{State: "state"}},
+		}
+		require.NoError(t, s.CreateRequest(inst))
+		_ = HandleAutoAccept(inst, &AutoAcceptMsg{SharingID: id, State: "state"})
+	}
+	// Only the known instance gets an answer.
+	require.Equal(t, int32(1), requests.Load())
 }

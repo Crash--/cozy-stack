@@ -23,6 +23,7 @@ import (
 	oidcbinding "github.com/cozy/cozy-stack/model/oidc/binding"
 	oidcprovider "github.com/cozy/cozy-stack/model/oidc/provider"
 	"github.com/cozy/cozy-stack/model/permission"
+	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/couchdb/mango"
@@ -115,6 +116,16 @@ type Client struct {
 	Metadata *metadata.CozyMetadata `json:"cozyMetadata,omitempty"`
 }
 
+// LockClient takes the lock for the changes of an OAuth client, and returns the
+// function that releases it.
+func LockClient(inst *instance.Instance, clientID string) (func(), error) {
+	mu := config.Lock().ReadWrite(inst, "oauth/"+clientID)
+	if err := mu.Lock(); err != nil {
+		return nil, err
+	}
+	return mu.Unlock, nil
+}
+
 // ID returns the client qualified identifier
 func (c *Client) ID() string { return c.CouchID }
 
@@ -161,7 +172,7 @@ func (c *Client) TransformIDAndRev() {
 	c.CouchRev = ""
 }
 
-// GetAll loads all the clients from the database, without the secret
+// GetAll loads all the clients from the database, without the secrets
 func GetAll(inst *instance.Instance, limit int, bookmark string) ([]*Client, string, error) {
 	res, err := couchdb.NormalDocs(inst, consts.OAuthClients, 0, limit, bookmark, false)
 	if err != nil {
@@ -174,6 +185,7 @@ func GetAll(inst *instance.Instance, limit int, bookmark string) ([]*Client, str
 			return nil, "", err
 		}
 		client.ClientSecret = ""
+		client.RegistrationToken = ""
 		clients[i] = &client
 	}
 	return clients, res.Bookmark, nil
@@ -217,6 +229,7 @@ func GetConnectedUserClients(i *instance.Instance, limit int, bookmark string) (
 
 	for _, client := range clients {
 		client.ClientSecret = ""
+		client.RegistrationToken = ""
 	}
 
 	return clients, res.Bookmark, nil

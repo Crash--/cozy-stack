@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/cozy/cozy-stack/model/sharing"
@@ -34,17 +35,24 @@ func TestActivePrincipals(t *testing.T) {
 	s := makeDrive("root",
 		sharing.Member{Status: sharing.MemberStatusReady, Instance: "https://bob.example.net"},
 		sharing.Member{Status: sharing.MemberStatusPendingInvitation, Instance: "https://carol.example.net"},
-		sharing.Member{Status: sharing.MemberStatusRevoked, Instance: "https://dave.example.net"},
-		sharing.Member{Status: sharing.MemberStatusReady, Instance: "https://Erin.Example.net:8443"},
+		sharing.Member{Status: sharing.MemberStatusRevoked, Instance: "https://dave.example.net", ReadOnly: true},
+		sharing.Member{Status: sharing.MemberStatusReady, Instance: "https://Erin.Example.net:8443", ReadOnly: true},
 		sharing.Member{Status: sharing.MemberStatusReady}, // no instance yet
 	)
-	assert.Equal(t, []string{"bob.example.net", "erin.example.net:8443"}, activePrincipals(s))
+	principals, readOnly := activePrincipals(s)
+	assert.Equal(t, []string{"bob.example.net", "erin.example.net:8443"}, principals)
+	assert.Equal(t, []string{"erin.example.net:8443"}, readOnly)
 }
 
 func TestScopeWrites(t *testing.T) {
 	var path, body string
+	mgetAnswer := `{"docs":[{"_id":"sharing-1","found":true,"_source":{"owner_instance_id":"owner.example.net"}}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, "/_mget") {
+			_, _ = w.Write([]byte(mgetAnswer))
+			return
+		}
 		path, body = r.URL.Path, string(data)
 		_, _ = w.Write([]byte(`{"errors":false,"items":[]}`))
 	}))
@@ -67,8 +75,17 @@ func TestScopeWrites(t *testing.T) {
 		`{"sharing_id":"sharing-1","owner_instance_id":"owner.example.net","root_dir_id":"root",`+
 		`"active_member_principals":["bob.example.net"],"subtree_dir_keys":["owner.example.net:root"]}`+"\n", body)
 
-	require.NoError(t, DeleteScope(context.Background(), client, "sharing-1"))
+	body = ""
+	require.NoError(t, DeleteScope(context.Background(), client, "bob.example.net", "sharing-1"))
+	assert.Empty(t, body, "a recipient does not delete the owner's scope")
+
+	require.NoError(t, DeleteScope(context.Background(), client, "owner.example.net", "sharing-1"))
 	assert.Equal(t, `{"delete":{"_id":"sharing-1"}}`+"\n", body)
+
+	body = ""
+	mgetAnswer = `{"docs":[{"_id":"sharing-1","found":false}]}`
+	require.NoError(t, DeleteScope(context.Background(), client, "owner.example.net", "sharing-1"))
+	assert.Empty(t, body, "nothing to delete")
 }
 
 func TestNewScopeDocument(t *testing.T) {
@@ -89,6 +106,11 @@ func TestNewScopeDocument(t *testing.T) {
 	require.NoError(t, err)
 	c, err := vfs.MkdirAll(fs, "/Drives/Team/c")
 	require.NoError(t, err)
+	// A skipped folder is in the scope, not the folders under it
+	nm, err := vfs.MkdirAll(fs, "/Drives/Team/c/node_modules")
+	require.NoError(t, err)
+	_, err = vfs.MkdirAll(fs, "/Drives/Team/c/node_modules/pkg/lib")
+	require.NoError(t, err)
 	// Outside the drive, including a sibling whose name starts like the root,
 	// and one that differs only by case (inside the path range for CouchDB)
 	_, err = vfs.MkdirAll(fs, "/Drives/Team2/x")
@@ -99,6 +121,17 @@ func TestNewScopeDocument(t *testing.T) {
 	require.NoError(t, err)
 
 	bob := sharing.Member{Status: sharing.MemberStatusReady, Instance: "https://bob.example.net"}
+
+	t.Run("single-file drive", func(t *testing.T) {
+		s := makeDrive("file-1", bob)
+		s.DriveRootType = sharing.DriveRootTypeFile
+		doc, keep, err := NewScopeDocument(inst, s)
+		require.NoError(t, err)
+		require.True(t, keep)
+		assert.Equal(t, "file-1", doc.RootFileID)
+		assert.Empty(t, doc.RootDirID)
+		assert.Empty(t, doc.SubtreeDirKeys)
+	})
 
 	t.Run("drive with nested folders", func(t *testing.T) {
 		doc, keep, err := NewScopeDocument(inst, makeDrive(root.ID(), bob))
@@ -112,6 +145,7 @@ func TestNewScopeDocument(t *testing.T) {
 		expected := []string{
 			Key(inst.Domain, root.ID()), Key(inst.Domain, a.ID()),
 			Key(inst.Domain, b.ID()), Key(inst.Domain, c.ID()),
+			Key(inst.Domain, nm.ID()),
 		}
 		got := append([]string{}, doc.SubtreeDirKeys...)
 		sort.Strings(expected)
@@ -122,7 +156,7 @@ func TestNewScopeDocument(t *testing.T) {
 	t.Run("folders are loaded page by page", func(t *testing.T) {
 		ids, err := subdirIDs(inst, root.Fullpath, 1)
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{a.ID(), b.ID(), c.ID()}, ids)
+		assert.ElementsMatch(t, []string{a.ID(), b.ID(), c.ID(), nm.ID()}, ids)
 	})
 
 	t.Run("no accepted recipient", func(t *testing.T) {
@@ -132,12 +166,11 @@ func TestNewScopeDocument(t *testing.T) {
 		assert.False(t, keep)
 	})
 
-	t.Run("inactive, not owned, not a drive or a file root", func(t *testing.T) {
+	t.Run("inactive, not owned or not a drive", func(t *testing.T) {
 		for _, edit := range []func(*sharing.Sharing){
 			func(s *sharing.Sharing) { s.Active = false },
 			func(s *sharing.Sharing) { s.Owner = false },
 			func(s *sharing.Sharing) { s.Drive = false },
-			func(s *sharing.Sharing) { s.DriveRootType = sharing.DriveRootTypeFile },
 		} {
 			s := makeDrive(root.ID(), bob)
 			edit(s)

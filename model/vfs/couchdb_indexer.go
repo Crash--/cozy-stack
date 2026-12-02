@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/couchdb/mango"
@@ -16,12 +17,12 @@ import (
 )
 
 type couchdbIndexer struct {
-	db prefixer.Prefixer
+	db Prefixer
 }
 
 // NewCouchdbIndexer creates an Indexer instance based on couchdb to store
 // files and directories metadata and index them.
-func NewCouchdbIndexer(db prefixer.Prefixer) Indexer {
+func NewCouchdbIndexer(db Prefixer) Indexer {
 	return &couchdbIndexer{
 		db: db,
 	}
@@ -147,6 +148,10 @@ func (c *couchdbIndexer) prepareFileDoc(doc *FileDoc) error {
 	return nil
 }
 
+// dirSizeBatch is how many subdirectories DirSize reads from CouchDB at a
+// time.
+var dirSizeBatch = 10000
+
 func (c *couchdbIndexer) DirSize(doc *DirDoc) (int64, int64, error) {
 	start := doc.Fullpath + "/"
 	stop := doc.Fullpath + "/\ufff0"
@@ -155,31 +160,59 @@ func (c *couchdbIndexer) DirSize(doc *DirDoc) (int64, int64, error) {
 		stop = "/\ufff0"
 	}
 
-	// Find the subdirectories
+	// Find the subdirectories, a batch at a time, and add the size and number
+	// of files of each batch (the first one with the directory itself).
 	sel := mango.And(
 		mango.Gt("path", start),
 		mango.Lt("path", stop),
 		mango.Equal("type", consts.DirType),
 	)
-	req := &couchdb.FindRequest{
-		UseIndex: "dir-by-path",
-		Selector: sel,
-		Fields:   []string{"_id"},
-		Limit:    10000,
+	keys := []interface{}{doc.DocID}
+	bookmark := ""
+	var size, count int64
+	for {
+		req := &couchdb.FindRequest{
+			UseIndex: "dir-by-path",
+			Selector: sel,
+			Fields:   []string{"_id", "path"},
+			Limit:    dirSizeBatch,
+			Bookmark: bookmark,
+		}
+		var children []couchdb.JSONDoc
+		resp, err := couchdb.FindDocsRaw(c.db, consts.Files, req, &children)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, child := range children {
+			// CouchDB's collation can put the subdirectories of a sibling
+			// whose name differs only in case inside the range, as in MoveDir:
+			// /Photos/ < /PHOTOS/AAA < /Photos/bbb < /Photos0
+			if childPath, _ := child.M["path"].(string); !strings.HasPrefix(childPath, start) {
+				continue
+			}
+			keys = append(keys, child.ID())
+		}
+		// Stop on the rows CouchDB returned, not the ones kept: a page whose
+		// rows were all skipped can still be followed by another.
+		if len(keys) > 0 {
+			s, n, err := c.dirFilesStats(keys)
+			if err != nil {
+				return 0, 0, err
+			}
+			size += s
+			count += n
+		}
+		if len(children) < dirSizeBatch || resp.Bookmark == "" {
+			return size, count, nil
+		}
+		keys = keys[:0]
+		bookmark = resp.Bookmark
 	}
-	var children []couchdb.JSONDoc
-	err := couchdb.FindDocs(c.db, consts.Files, req, &children)
-	if err != nil {
-		return 0, 0, err
-	}
-	keys := make([]interface{}, len(children)+1)
-	keys[0] = doc.DocID
-	for i, child := range children {
-		keys[i+1] = child.ID()
-	}
+}
 
-	// Get the size and number of files for the directory and each of its
-	// sub-directory, and sum them
+// dirFilesStats returns the total size and number of files directly in the
+// directories identified by keys.
+func (c *couchdbIndexer) dirFilesStats(keys []interface{}) (int64, int64, error) {
 	var resp struct {
 		Rows []struct {
 			Value struct {
@@ -188,7 +221,7 @@ func (c *couchdbIndexer) DirSize(doc *DirDoc) (int64, int64, error) {
 			} `json:"value"`
 		} `json:"rows"`
 	}
-	err = couchdb.ExecView(c.db, couchdb.DirFilesStatsView, &couchdb.ViewRequest{
+	err := couchdb.ExecView(c.db, couchdb.DirFilesStatsView, &couchdb.ViewRequest{
 		Keys:   keys,
 		Group:  true,
 		Reduce: true,
@@ -205,10 +238,39 @@ func (c *couchdbIndexer) DirSize(doc *DirDoc) (int64, int64, error) {
 	return size, count, nil
 }
 
+// SetAntivirusScan sets the antivirus status that newdoc is written with.
+//
+// An unchanged content keeps the status of olddoc, whatever newdoc carries:
+// the antivirus trigger does not rescan it, so the previous verdict must
+// survive, or an infected file would be served as clean. Only the antivirus
+// worker writes a verdict, without going through the indexers.
+//
+// A new content gets its status in the same write: a revision without status
+// counts as clean, so it could be downloaded before the scan job writes its
+// verdict. It is pending, skipped above max_file_size, or nil when the
+// antivirus is disabled for the context.
+func SetAntivirusScan(contextName string, olddoc, newdoc *FileDoc) {
+	if olddoc != nil && newdoc.SameContent(olddoc) {
+		newdoc.AntivirusScan = olddoc.AntivirusScan
+		return
+	}
+	newdoc.AntivirusScan = nil
+	cfg := config.GetAntivirusConfig(contextName)
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.MaxFileSize > 0 && newdoc.ByteSize > cfg.MaxFileSize {
+		newdoc.AntivirusScan = &AntivirusScan{Status: AVStatusSkipped}
+	} else {
+		newdoc.AntivirusScan = &AntivirusScan{Status: AVStatusPending}
+	}
+}
+
 func (c *couchdbIndexer) CreateFileDoc(doc *FileDoc) error {
 	if err := c.prepareFileDoc(doc); err != nil {
 		return err
 	}
+	SetAntivirusScan(c.db.GetContextName(), nil, doc)
 	return couchdb.CreateDoc(c.db, doc)
 }
 
@@ -216,6 +278,7 @@ func (c *couchdbIndexer) CreateNamedFileDoc(doc *FileDoc) error {
 	if err := c.prepareFileDoc(doc); err != nil {
 		return err
 	}
+	SetAntivirusScan(c.db.GetContextName(), nil, doc)
 	return couchdb.CreateNamedDoc(c.db, doc)
 }
 
@@ -228,12 +291,7 @@ func (c *couchdbIndexer) UpdateFileDoc(olddoc, newdoc *FileDoc) error {
 		c.revokeSharingRefsOnFile(newdoc)
 	}
 
-	// The antivirus trigger does not rescan a file whose content is
-	// unchanged, so the previous verdict must survive an upload of the same
-	// bytes, or an infected file would be served as clean.
-	if newdoc.AntivirusScan == nil && olddoc.AntivirusScan != nil && newdoc.SameContent(olddoc) {
-		newdoc.AntivirusScan = olddoc.AntivirusScan
-	}
+	SetAntivirusScan(c.db.GetContextName(), olddoc, newdoc)
 
 	newdoc.SetID(olddoc.ID())
 	newdoc.SetRev(olddoc.Rev())
@@ -656,6 +714,23 @@ func (c *couchdbIndexer) DirLength(doc *DirDoc) (int, error) {
 		return 0, ErrWrongCouchdbState
 	}
 	return int(f64), nil
+}
+
+func (c *couchdbIndexer) CheckParentNotInTrash(dirID string) error {
+	if dirID == "" || dirID == consts.RootDirID {
+		return nil
+	}
+	parent, err := c.DirByID(dirID)
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrParentDoesNotExist
+	}
+	if err != nil {
+		return err
+	}
+	if IsInTrash(parent.Fullpath) {
+		return ErrParentInTrash
+	}
+	return nil
 }
 
 func (c *couchdbIndexer) DirChildExists(dirID, name string) (bool, error) {

@@ -129,9 +129,10 @@ func (im *importer) importZip(zr *zip.Reader) error {
 		case consts.Doctypes:
 			// The remote doctypes are a cache filled by the stack
 			continue
-		case consts.FilesRecents:
-			// Recents are personal activity, not user data: they are not
-			// exported, and a crafted archive must not create rows
+		case consts.FilesRecents, consts.FilesUploads:
+			// Recents are personal activity and uploads point to the storage of
+			// the source instance: they are not exported, and a crafted archive
+			// must not create rows
 			continue
 		case consts.BitwardenCiphers, consts.BitwardenFolders, consts.BitwardenProfiles,
 			consts.BitwardenOrganizations, consts.BitwardenContacts:
@@ -419,7 +420,7 @@ func (im *importer) importFile(zdoc, zcontent *zip.File) error {
 		if dirDoc.DocID == consts.RootDirID || dirDoc.DocID == consts.TrashDirID {
 			return nil
 		}
-		return im.fs.CreateDir(dirDoc)
+		return im.fs.CreateDir(dirDoc, vfs.AllowCreationInTrash)
 	}
 
 	if zcontent == nil {

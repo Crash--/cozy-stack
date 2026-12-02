@@ -248,6 +248,20 @@ func TestAuth(t *testing.T) {
 			Expect().Status(400)
 	})
 
+	t.Run("MagicLinkNotAvailable", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+
+		token := getLoginCSRFToken(e)
+
+		e.POST("/auth/magic_link").
+			WithHost(domain).
+			WithHeader("Accept", "application/json").
+			WithCookie("__Host-_csrf", token).
+			WithFormField("csrf_token", token).
+			Expect().Status(400).
+			Body().Contains("magic link is not available on this instance")
+	})
+
 	t.Run("LoginWithBadPassphrase", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, ts.URL)
 
@@ -291,6 +305,36 @@ func TestAuth(t *testing.T) {
 		assert.Equal(t, "Go-http-client/1.1", results[0].UA)
 		assert.Equal(t, "127.0.0.1", results[0].IP)
 		assert.False(t, results[0].CreatedAt.IsZero())
+	})
+
+	t.Run("LoginBlocked", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		token := getLoginCSRFToken(e)
+		login := func() *httpexpect.Response {
+			return e.POST("/auth/login").
+				WithHost(domain).
+				WithRedirectPolicy(httpexpect.DontFollowRedirects).
+				WithHeader("Accept", "application/json").
+				WithCookie("__Host-_csrf", token).
+				WithFormField("csrf_token", token).
+				WithFormField("passphrase", "MyPassphrase").
+				Expect()
+		}
+		sess := login().Status(200).Cookie(session.CookieName(testInstance)).Value().NotEmpty().Raw()
+
+		testInstance.BlockLogin("test")
+		t.Cleanup(func() { config.GetConfig().CacheStorage.Clear("login-blocked:" + testInstance.Domain) })
+		login().Status(401).JSON().Object().
+			ValueEqual("error", testInstance.Translate(auth.LoginBlockedErrorKey))
+		require.NotEqual(t, auth.LoginBlockedErrorKey, testInstance.Translate(auth.LoginBlockedErrorKey))
+
+		// The session still works.
+		e.GET("/test").
+			WithHost(domain).
+			WithCookie(session.CookieName(testInstance), sess).
+			Expect().Status(200).
+			Text(httpexpect.ContentOpts{MediaType: "text/plain"}).
+			Equal("logged_in")
 	})
 
 	t.Run("LoginWithRedirect", func(t *testing.T) {

@@ -720,7 +720,10 @@ In addition to domain-based trust, contacts can be marked as trusted when you
 accept a sharing from them. This provides a more granular trust model:
 
 - **First sharing**: User manually accepts, sender's contact is automatically marked as trusted
-- **Subsequent sharings**: Automatically accepted because the contact is trusted
+- **Subsequent sharings**: Automatically accepted because the contact is trusted,
+  when they come from an instance from which a sharing of this contact has been
+  accepted. After a move, the first sharing from the new instance has to be
+  accepted manually
 
 Contact-based trust works independently of domain-based trust (and can be
 disabled via `sharing.auto_accept_trusted_contacts` or the corresponding
@@ -741,7 +744,9 @@ A member is considered trusted if **any** of these holds:
 - Their instance has the same `OrgID` as the recipient (organization trust)
 - Their contact has been marked as trusted (contact-based trust)
 
-The contact's `trustedForSharing` field is set to `true` when a sharing is accepted.
+The contact's `trustedForSharing` field is set to `true` when a sharing is accepted,
+and the instance of the sender (scheme, host and port) is added to its
+`trustedInstances`.
 
 Organization trust needs `common_contacts` or `centralized_org_directory`, and the
 sender's instance on the same stack. Accepting a sharing from a member of the
@@ -1486,6 +1491,11 @@ HTTP/1.1 204 No Content
 ### POST /sharings/:sharing-id/recipients/self/moved
 
 This route can be used to inform that a Cozy has been moved to a new address.
+
+The owner of a shared drive refuses it with a `403 Forbidden`: the address of
+a member is not verified, and it is used to find the member in the other
+sharings. For the same reason, the owner of a shared drive does not learn a new
+address from a redirect or a `410 Gone` of the Cozy of a member.
 
 #### Request
 

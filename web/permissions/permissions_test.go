@@ -18,6 +18,7 @@ import (
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/crypto"
+	"github.com/cozy/cozy-stack/pkg/limits"
 	"github.com/cozy/cozy-stack/pkg/prefixer"
 	"github.com/cozy/cozy-stack/tests/testutils"
 	"github.com/cozy/cozy-stack/web/errors"
@@ -802,6 +803,32 @@ func TestPermissions(t *testing.T) {
 		perms.Path("$.otherperm.type").String().Equal("io.cozy.contacts")
 	})
 
+	t.Run("PatchReplaceRule", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+
+		id, _, err := createTestSubPermissions(e, token, "paul")
+		require.NoError(t, err)
+
+		// A rule with the title of an existing one replaces it: the response
+		// must not have the title twice.
+		body := e.PATCH("/permissions/"+id).
+			WithHeader("Authorization", "Bearer "+token).
+			WithHeader("Content-Type", "application/json").
+			WithBytes([]byte(`{"data": {"attributes": {"permissions": {
+				"whatever": {"type": "io.cozy.contacts", "verbs": ["GET"]}
+			}}}}`)).
+			Expect().Status(200).
+			Body().Raw()
+		assert.Equal(t, 1, strings.Count(body, `"whatever":`), body)
+
+		obj := e.GET("/permissions/"+id).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200).
+			JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object()
+		obj.Path("$.data.attributes.permissions.whatever.type").String().Equal("io.cozy.contacts")
+	})
+
 	t.Run("PatchRemoveRule", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, ts.URL)
 
@@ -1032,13 +1059,75 @@ func TestPermissions(t *testing.T) {
 		assert.Equal(t, perm.Codes["elise"], tok)
 	})
 
+	t.Run("TinyShortCodeGuesses", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		limiter := config.GetRateLimiter()
+		t.Cleanup(func() {
+			limiter.ResetCounter(testInstance, limits.TinyCodeType)
+			config.GetConfig().CacheStorage.Clear("tiny-codes-blocked:" + testInstance.DomainName())
+		})
+
+		_, codes, _ := createTestTinyCode(e, token, "gaston", "30m")
+		code := codes.Value("gaston").String().NotEmpty().Raw()
+		self := func(code string) *httpexpect.Response {
+			return e.GET("/permissions/self").WithHeader("Authorization", "Bearer "+code).Expect()
+		}
+
+		for i := int64(0); i < limits.GetMaximumLimit(limits.TinyCodeType); i++ {
+			require.NoError(t, limiter.CheckRateLimit(testInstance, limits.TinyCodeType))
+		}
+		// The right codes don't count.
+		self(code).Status(200)
+		self(code).Status(200)
+
+		self("000000").Status(403)
+		self("000000").Status(429)
+		self("000000.").Status(429)
+		self(code).Status(429)
+		self(code + ".").Status(429)
+		// The other instances are not blocked.
+		other := testutils.NewSetup(t, t.Name()).GetTestInstance()
+		_, err := middlewares.TransformShortcodeToJWT(other, "000000")
+		var httpErr *echo.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, http.StatusForbidden, httpErr.Code)
+		// The long codes can't be guessed, they still work.
+		self("abcdefghijkl").Status(403)
+	})
+
 	t.Run("TinyShortCodeInvalid", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, ts.URL)
 
-		_, codes, _ := createTestTinyCode(e, token, "fanny", "24h")
+		for _, ttl := range []string{"24h", "foo"} {
+			_, codes, _ := createTestTinyCode(e, token, "fanny", ttl)
 
-		code := codes.Value("fanny").String().NotEmpty().Raw()
-		assert.Len(t, code, 12)
+			code := codes.Value("fanny").String().NotEmpty().Raw()
+			assert.Len(t, code, 12, ttl)
+		}
+	})
+
+	t.Run("TinyShortCodeExpiration", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		id, codes, _ := createTestTinyCode(e, token, "hugo", "30m")
+		code := codes.Value("hugo").String().NotEmpty().Raw()
+		perm, err := permission.GetByID(testInstance, id)
+		require.NoError(t, err)
+		// Whatever route or older version has changed the expiration
+		for _, tc := range []struct {
+			expiresAt interface{}
+			status    int
+		}{
+			{nil, 400},
+			{"", 400},
+			{time.Now().Add(2 * time.Hour), 400},
+			{time.Now().Add(45 * time.Minute), 200},
+		} {
+			perm.ExpiresAt = tc.expiresAt
+			require.NoError(t, couchdb.UpdateDoc(testInstance, perm))
+			e.GET("/permissions/self").
+				WithHeader("Authorization", "Bearer "+code).
+				Expect().Status(tc.status)
+		}
 	})
 
 	t.Run("GetForOauth", func(t *testing.T) {

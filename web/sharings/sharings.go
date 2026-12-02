@@ -304,6 +304,11 @@ func AnswerSharing(c echo.Context) error {
 	}
 	ac, err := s.ProcessAnswer(inst, &creds)
 	if err != nil {
+		if errors.Is(err, sharing.ErrRequestFailed) {
+			inst.Logger().WithNamespace("sharing").
+				Warnf("Cannot check the answer for %s: %s", s.SID, err)
+			err = sharing.ErrRequestFailed
+		}
 		return wrapErrors(err)
 	}
 	return jsonapi.Data(c, http.StatusOK, ac, nil)
@@ -352,6 +357,11 @@ func ChangeCozyAddress(c echo.Context) error {
 		return wrapErrors(err)
 	}
 
+	// The address of a member of a drive gives the rights of the member with
+	// this address in the other sharings, and it is not verified.
+	if s.Owner && s.Drive {
+		return jsonapi.Forbidden(errors.New("the address of a member of a shared drive cannot be changed"))
+	}
 	if s.Owner {
 		err = s.ChangeMemberAddress(inst, member, moved)
 	} else {
@@ -733,10 +743,14 @@ func renderInvalidSharing(c echo.Context, inst *instance.Instance) error {
 	})
 }
 
+// defaultSharingDomain is the domain suggested on the discovery form when the
+// context does not configure a sharing_domain.
+const defaultSharingDomain = "twake.app"
+
 func renderDiscoveryForm(c echo.Context, inst *instance.Instance, code int, sharingID, state, sharecode, shortcut string, m *sharing.Member) error {
 	publicName, _ := settings.PublicName(inst)
 	fqdn := strings.TrimPrefix(m.Instance, "https://")
-	slug, domain := "", consts.KnownFlatDomains[0]
+	slug, domain := "", defaultSharingDomain
 	if context, ok := inst.SettingsContext(); ok {
 		if d, ok := context["sharing_domain"].(string); ok {
 			domain = d

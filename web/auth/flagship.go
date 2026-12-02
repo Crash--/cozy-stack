@@ -55,7 +55,7 @@ func CreateSessionCode(c echo.Context) error {
 		})
 	default:
 		return c.JSON(http.StatusUnauthorized, echo.Map{
-			"error": "Not authorized",
+			"error": LoginError(inst, "Not authorized"),
 		})
 	}
 }
@@ -119,17 +119,12 @@ func canCreateSessionCode(c echo.Context, inst *instance.Instance) (canCreateSes
 		return cannotCreateSessionCode, ""
 	}
 	if err := instance.CheckPassphrase(inst, []byte(args.Passphrase)); err != nil {
-		CountFailedPassphrase(inst)
 		return cannotCreateSessionCode, ""
 	}
 
 	if inst.HasAuthMode(instance.TwoFactorMail) {
 		token := []byte(args.TwoFactorToken)
 		if ok := inst.ValidateTwoFactorPasscode(token, args.TwoFactorCode); !ok {
-			// The first request has no code yet: it only asks for one.
-			if args.TwoFactorCode != "" {
-				CountFailedTwoFactor(inst)
-			}
 			return need2FAToCreateSessionCode, ""
 		}
 	}
@@ -272,9 +267,8 @@ func loginFlagship(c echo.Context) error {
 	}
 
 	if instance.CheckPassphrase(inst, []byte(args.Passphrase)) != nil {
-		CountFailedPassphrase(inst)
 		return c.JSON(http.StatusUnauthorized, echo.Map{
-			"error": inst.Translate(CredentialsErrorKey),
+			"error": LoginError(inst, inst.Translate(CredentialsErrorKey)),
 		})
 	}
 
@@ -290,9 +284,8 @@ func loginFlagship(c echo.Context) error {
 		}
 		twoFactorToken := []byte(args.TwoFactorToken)
 		if !inst.ValidateTwoFactorPasscode(twoFactorToken, args.TwoFactorPasscode) {
-			CountFailedTwoFactor(inst)
 			return c.JSON(http.StatusForbidden, echo.Map{
-				"error": inst.Translate(TwoFactorErrorKey),
+				"error": LoginError(inst, inst.Translate(TwoFactorErrorKey)),
 			})
 		}
 	}

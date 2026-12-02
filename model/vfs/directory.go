@@ -261,6 +261,9 @@ func ModifyDirMetadata(fs VFS, olddoc *DirDoc, patch *DocPatch) (*DirDoc, error)
 			return nil, ErrFileInTrash
 		}
 		newdoc, err = NewDirDoc(fs, *patch.Name, *patch.DirID, *patch.Tags)
+		if err == nil && IsInTrash(path.Dir(newdoc.Fullpath)) {
+			err = ErrParentInTrash
+		}
 	} else {
 		newdoc, err = NewDirDocWithPath(*patch.Name, olddoc.DirID, path.Dir(olddoc.Fullpath), *patch.Tags)
 	}

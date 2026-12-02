@@ -22,8 +22,10 @@ var ErrRateLimitExceeded = errors.New("Rate limit exceeded")
 const (
 	// AuthType is used for counting the number of login attempts.
 	AuthType CounterType = iota
-	// TwoFactorGenerationType is used for counting the number of times a 2FA
-	// is generated.
+	// OIDCLoginType is used for counting the number of logins by OIDC
+	OIDCLoginType
+	// TwoFactorGenerationType is used for counting the wrong 2FA passcodes over a
+	// month (the name is historical).
 	TwoFactorGenerationType
 	// TwoFactorType is used for counting the number of 2FA attempts.
 	TwoFactorType
@@ -80,6 +82,9 @@ const (
 	// SharePasswordType is used for counting the password attempts on a
 	// share by link protected by a password
 	SharePasswordType
+	// TinyCodeType is used for counting the wrong 6-digit codes of share by
+	// links
+	TinyCodeType
 )
 
 type counterConfig struct {
@@ -95,17 +100,23 @@ var configs = []counterConfig{
 		Limit:  1000,
 		Period: 1 * time.Hour,
 	},
+	// OIDCLoginType
+	{
+		Prefix: "oidc-login",
+		Limit:  1000,
+		Period: 1 * time.Hour,
+	},
 	// TwoFactorGenerationType
 	{
 		Prefix: "two-factor-generation",
-		Limit:  20,
-		Period: 1 * time.Hour,
+		Limit:  100,
+		Period: 30 * 24 * time.Hour,
 	},
 	// TwoFactorType
 	{
 		Prefix: "two-factor",
 		Limit:  10,
-		Period: 5 * time.Minute,
+		Period: 1 * time.Hour,
 	},
 	// OAuthClientType
 	{
@@ -238,6 +249,12 @@ var configs = []counterConfig{
 		Prefix: "share-password",
 		Limit:  10,
 		Period: 15 * time.Minute,
+	},
+	// TinyCodeType
+	{
+		Prefix: "tiny-code",
+		Limit:  100,
+		Period: 1 * time.Hour,
 	},
 }
 

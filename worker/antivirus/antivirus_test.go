@@ -104,6 +104,14 @@ func TestAntivirus(t *testing.T) {
 			testWorkerSkipsLargeFiles(t, inst)
 		})
 
+		t.Run("SkipsFilesAboveALoweredLimit", func(t *testing.T) {
+			testWorkerSkipsFilesAboveALoweredLimit(t, inst)
+		})
+
+		t.Run("TriggerScansNewContent", func(t *testing.T) {
+			testTriggerScansNewContent(t, inst)
+		})
+
 		t.Run("DeletedFile", func(t *testing.T) {
 			testWorkerDeletedFile(t, inst)
 		})
@@ -114,6 +122,10 @@ func TestAntivirus(t *testing.T) {
 
 		t.Run("FileVersionUpdate", func(t *testing.T) {
 			testWorkerFileVersionUpdate(t, inst)
+		})
+
+		t.Run("VerdictOnlyForScannedContent", func(t *testing.T) {
+			testVerdictOnlyForScannedContent(t, inst)
 		})
 	})
 }
@@ -197,6 +209,8 @@ func testWorkerSkipsLargeFiles(t *testing.T, inst *instance.Instance) {
 	largeContent := []byte("This is a file larger than 10 bytes")
 	doc := createTestFile(t, fs, "large-test.txt", largeContent)
 	defer deleteTestFile(t, fs, doc)
+	require.NotNil(t, doc.AntivirusScan)
+	require.Equal(t, vfs.AVStatusSkipped, doc.AntivirusScan.Status)
 
 	// Create and run the job
 	msg, err := job.NewMessage(&antivirus.Message{FileID: doc.DocID})
@@ -218,6 +232,7 @@ func testWorkerSkipsLargeFiles(t *testing.T, inst *instance.Instance) {
 	require.NoError(t, err)
 	require.NotNil(t, updatedDoc.AntivirusScan)
 	require.Equal(t, vfs.AVStatusSkipped, updatedDoc.AntivirusScan.Status)
+	require.Equal(t, doc.Rev(), updatedDoc.Rev())
 
 	// Verify notification was sent
 	verifyNotificationCreated(t, inst, "large-test.txt")
@@ -275,6 +290,66 @@ func testWorkerDisabled(t *testing.T, inst *instance.Instance) {
 	require.Nil(t, updatedDoc.AntivirusScan)
 }
 
+// testWorkerSkipsFilesAboveALoweredLimit tests that the worker writes skipped
+// when max_file_size has been lowered between the upload and the scan.
+func testWorkerSkipsFilesAboveALoweredLimit(t *testing.T, inst *instance.Instance) {
+	fs := inst.VFS()
+	originalEnabled := antivirusEnabledValue(t)
+	t.Cleanup(func() {
+		setAntivirusEnabled(t, originalEnabled)
+	})
+	// No background scan job must write a verdict during this test.
+	setAntivirusEnabled(t, false)
+
+	doc := createTestFile(t, fs, "lowered-limit-test.txt", []byte("This is a file larger than 10 bytes"))
+	defer deleteTestFile(t, fs, doc)
+	pending := doc.Clone().(*vfs.FileDoc)
+	pending.AntivirusScan = &vfs.AntivirusScan{Status: vfs.AVStatusPending}
+	require.NoError(t, couchdb.UpdateDoc(fs, pending))
+
+	setAntivirusEnabled(t, true)
+	conf := config.GetConfig()
+	ctxData := conf.Contexts[config.DefaultInstanceContext].(map[string]interface{})
+	avData := ctxData["antivirus"].(map[string]interface{})
+	originalMaxFileSize := avData["max_file_size"]
+	avData["max_file_size"] = int64(10)
+	defer func() {
+		avData["max_file_size"] = originalMaxFileSize
+	}()
+
+	msg, err := job.NewMessage(&antivirus.Message{FileID: doc.DocID})
+	require.NoError(t, err)
+	j := &job.Job{
+		Domain:     inst.Domain,
+		WorkerType: "antivirus",
+		Message:    msg,
+	}
+	ctx, cancel := job.NewTaskContext("test", j, inst)
+	defer cancel()
+	require.NoError(t, antivirus.Worker(ctx))
+
+	updatedDoc, err := fs.FileByID(doc.DocID)
+	require.NoError(t, err)
+	require.NotNil(t, updatedDoc.AntivirusScan)
+	require.Equal(t, vfs.AVStatusSkipped, updatedDoc.AntivirusScan.Status)
+	require.NotEqual(t, pending.Rev(), updatedDoc.Rev())
+	verifyNotificationCreated(t, inst, "lowered-limit-test.txt")
+}
+
+// testTriggerScansNewContent tests that the VFS writes pending with a new
+// content, and that the antivirus trigger still pushes the scan job.
+func testTriggerScansNewContent(t *testing.T, inst *instance.Instance) {
+	fs := inst.VFS()
+	doc := createTestFile(t, fs, "trigger-test.txt", []byte("This is a file scanned by the trigger"))
+	defer deleteTestFile(t, fs, doc)
+
+	testutils.WaitForOrFail(t, 30*time.Second, func() bool {
+		got, err := fs.FileByID(doc.DocID)
+		return err == nil && got.AntivirusScan != nil &&
+			got.AntivirusScan.Status == vfs.AVStatusClean
+	})
+}
+
 func createTestFile(t *testing.T, fs vfs.VFS, name string, content []byte) *vfs.FileDoc {
 	t.Helper()
 	parent, err := fs.DirByPath("/")
@@ -299,20 +374,68 @@ func deleteTestFile(t *testing.T, fs vfs.VFS, doc *vfs.FileDoc) {
 
 func verifyNotificationCreated(t *testing.T, inst *instance.Instance, fileName string) {
 	t.Helper()
+	require.True(t, hasNotification(t, inst, fileName), "Expected notification for file %s not found", fileName)
+}
+
+func hasNotification(t *testing.T, inst *instance.Instance, fileName string) bool {
+	t.Helper()
 	var notifs []*notification.Notification
 	err := couchdb.GetAllDocs(inst, consts.Notifications, nil, &notifs)
 	require.NoError(t, err)
 
-	found := false
 	for _, n := range notifs {
 		if n.Category == "antivirus-alert" {
 			if data, ok := n.Data["FileName"].(string); ok && data == fileName {
-				found = true
-				break
+				return true
 			}
 		}
 	}
-	require.True(t, found, "Expected notification for file %s not found", fileName)
+	return false
+}
+
+// testVerdictOnlyForScannedContent tests that a verdict computed for a content
+// is not written on a file whose content changed during the scan.
+func testVerdictOnlyForScannedContent(t *testing.T, inst *instance.Instance) {
+	fs := inst.VFS()
+	originalEnabled := antivirusEnabledValue(t)
+	t.Cleanup(func() {
+		setAntivirusEnabled(t, originalEnabled)
+	})
+	// No background scan job must write a verdict during this test.
+	setAntivirusEnabled(t, false)
+
+	scanned := createTestFile(t, fs, "stale-verdict-test.txt", []byte("This is the scanned content"))
+	defer deleteTestFile(t, fs, scanned)
+
+	// A new content is uploaded during the scan, and gets its own pending status.
+	current := updateTestFileContent(t, fs, scanned, []byte("This is the content uploaded during the scan"))
+	require.NotEqual(t, scanned.MD5Sum, current.MD5Sum)
+	pending := current.Clone().(*vfs.FileDoc)
+	pending.AntivirusScan = &vfs.AntivirusScan{Status: vfs.AVStatusPending}
+	require.NoError(t, couchdb.UpdateDoc(fs, pending))
+	current, err := fs.FileByID(scanned.DocID)
+	require.NoError(t, err)
+
+	verdict := &vfs.AntivirusScan{Status: vfs.AVStatusInfected, VirusName: "Stale"}
+	err = antivirus.UpdateScanStatus(inst, scanned, verdict)
+	require.NoError(t, err)
+
+	got, err := fs.FileByID(scanned.DocID)
+	require.NoError(t, err)
+	require.NotNil(t, got.AntivirusScan)
+	require.Equal(t, vfs.AVStatusPending, got.AntivirusScan.Status)
+	require.Equal(t, current.Rev(), got.Rev())
+	require.False(t, hasNotification(t, inst, "stale-verdict-test.txt"))
+
+	// The verdict on the current content is still written.
+	err = antivirus.UpdateScanStatus(inst, current, verdict)
+	require.NoError(t, err)
+
+	got, err = fs.FileByID(scanned.DocID)
+	require.NoError(t, err)
+	require.NotNil(t, got.AntivirusScan)
+	require.Equal(t, vfs.AVStatusInfected, got.AntivirusScan.Status)
+	verifyNotificationCreated(t, inst, "stale-verdict-test.txt")
 }
 
 // testWorkerFileVersionUpdate tests that when a file is updated with new content,

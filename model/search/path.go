@@ -13,6 +13,7 @@ import (
 // Hit is a search result for which the path to show must be computed.
 type Hit struct {
 	OwnerInstanceID string
+	DocID           string
 	DirID           string
 	// DriveID is the id of the shared drive sharing, empty for the files of
 	// the caller.
@@ -24,6 +25,10 @@ type Hit struct {
 type Drive struct {
 	OwnerInstanceID string
 	RootDirID       string
+	// RootFileID is the file of a single-file drive (RootDirID is empty).
+	RootFileID string
+	// ReadOnly is true when the caller cannot write in the drive.
+	ReadOnly bool
 }
 
 // VisiblePath is the path to show for a hit, and whether the hit can be shown.
@@ -42,7 +47,8 @@ type VisiblePath struct {
 // A hit is not OK when its parent folder is missing or in the trash, when it
 // is no longer in its drive, when the drive is not in drives (the drives the
 // caller is a member of, by sharing id), or when its owner is not an instance
-// of this stack cluster. The root folder of a drive is OK with an empty path.
+// of this stack cluster. The root folder of a drive, and the file of a
+// single-file drive, are OK with an empty path.
 func VisiblePaths(caller *instance.Instance, hits []Hit, drives map[string]Drive) ([]VisiblePath, error) {
 	out := make([]VisiblePath, len(hits))
 
@@ -53,8 +59,8 @@ func VisiblePaths(caller *instance.Instance, hits []Hit, drives map[string]Drive
 			continue
 		}
 		wanted[hit.OwnerInstanceID] = append(wanted[hit.OwnerInstanceID], hit.DirID)
-		if hit.DriveID != "" {
-			wanted[hit.OwnerInstanceID] = append(wanted[hit.OwnerInstanceID], drives[hit.DriveID].RootDirID)
+		if root := drives[hit.DriveID].RootDirID; root != "" {
+			wanted[hit.OwnerInstanceID] = append(wanted[hit.OwnerInstanceID], root)
 		}
 	}
 
@@ -93,12 +99,18 @@ func VisiblePaths(caller *instance.Instance, hits []Hit, drives map[string]Drive
 			out[i] = VisiblePath{Path: parent.Fullpath, OK: true}
 			continue
 		}
-		root := dirs[hit.OwnerInstanceID][drives[hit.DriveID].RootDirID]
+		d := drives[hit.DriveID]
+		if d.RootFileID != "" {
+			// The file is the whole drive: nothing above it is shown
+			out[i] = VisiblePath{OK: true}
+			continue
+		}
+		root := dirs[hit.OwnerInstanceID][d.RootDirID]
 		if root == nil {
 			continue
 		}
-		if parent.DocID == root.DirID {
-			// The root folder itself (its siblings are not in the drive)
+		if hit.DocID == root.DocID {
+			// The root folder itself: nothing above it is shown
 			out[i] = VisiblePath{OK: true}
 			continue
 		}
@@ -110,6 +122,16 @@ func VisiblePaths(caller *instance.Instance, hits []Hit, drives map[string]Drive
 		out[i] = VisiblePath{Path: "/" + root.DocName + rel, OK: true}
 	}
 	return out, nil
+}
+
+// VisiblePaths returns the visible path of each hit of the page, as the
+// function VisiblePaths does, with the drives of the caller found by Search.
+func (r *Results) VisiblePaths(caller *instance.Instance) ([]VisiblePath, error) {
+	hits := make([]Hit, len(r.Hits))
+	for i, h := range r.Hits {
+		hits[i] = h.Hit
+	}
+	return VisiblePaths(caller, hits, r.Drives)
 }
 
 // ownedAsExpected returns true when the hit belongs to the caller, or to the

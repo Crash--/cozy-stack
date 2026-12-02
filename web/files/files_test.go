@@ -1,6 +1,8 @@
 package files
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
+	"github.com/cozy/cozy-stack/model/oauth"
 	"github.com/cozy/cozy-stack/model/permission"
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/config/config"
@@ -227,6 +230,106 @@ func TestFiles(t *testing.T) {
 			Expect().Status(200)
 
 		// Empty Trash
+		e.DELETE("/files/trash").
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(204)
+	})
+
+	t.Run("ChangesHidesAntivirusBlockedFiles", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		conf := config.GetConfig()
+		if conf.Contexts == nil {
+			conf.Contexts = make(map[string]interface{})
+		}
+		// With pending allowed, an infected file becomes a tombstone and a
+		// skipped one is dropped.
+		conf.Contexts[config.DefaultInstanceContext] = map[string]interface{}{
+			"antivirus": map[string]interface{}{
+				"enabled": true,
+				"actions": map[string]interface{}{
+					"infected": []interface{}{"delete"},
+					"skipped":  []interface{}{"delete"},
+				},
+			},
+		}
+		t.Cleanup(func() { delete(conf.Contexts, config.DefaultInstanceContext) })
+
+		desktop := &oauth.Client{
+			RedirectURIs: []string{"http://localhost/oauth/callback"},
+			ClientName:   "desktop-av-changes",
+			ClientKind:   "desktop",
+			SoftwareID:   "github.com/cozy/cozy-stack/testing/desktop",
+		}
+		require.Nil(t, desktop.Create(testInstance, oauth.NotPending))
+		desktopToken, err := testInstance.MakeJWT(consts.AccessTokenAudience, desktop.ClientID, consts.Files, "", time.Now())
+		require.NoError(t, err)
+
+		dirID := e.POST("/files/").
+			WithQuery("Name", "av-changes").
+			WithQuery("Type", "directory").
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(201).
+			JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object().Path("$.data.id").String().NotEmpty().Raw()
+		ids := map[string]string{}
+		for _, status := range []string{vfs.AVStatusInfected, vfs.AVStatusSkipped, vfs.AVStatusClean} {
+			id := e.POST("/files/"+dirID).
+				WithQuery("Name", status).
+				WithQuery("Type", "file").
+				WithHeader("Content-Type", "text/plain").
+				WithHeader("Authorization", "Bearer "+token).
+				WithBytes([]byte(status)).
+				Expect().Status(201).
+				JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+				Object().Path("$.data.id").String().NotEmpty().Raw()
+			// Wait for the pending status, so that it does not overwrite ours.
+			var doc *vfs.FileDoc
+			testutils.WaitForOrFail(t, 2*time.Second, func() bool {
+				var err error
+				doc, err = testInstance.VFS().FileByID(id)
+				return err == nil && doc.AntivirusScan != nil
+			})
+			doc.AntivirusScan.Status = status
+			require.NoError(t, couchdb.UpdateDoc(testInstance, doc))
+			ids[status] = id
+		}
+
+		feed := func(token, query string) map[string]map[string]interface{} {
+			results := e.GET("/files/_changes").
+				WithQueryString(query).
+				WithHeader("Authorization", "Bearer "+token).
+				Expect().Status(200).
+				JSON().Object().Value("results").Array().Raw()
+			byID := map[string]map[string]interface{}{}
+			for _, result := range results {
+				change := result.(map[string]interface{})
+				byID[change["id"].(string)] = change
+			}
+			return byID
+		}
+
+		changes := feed(desktopToken, "include_docs=true")
+		require.Contains(t, changes, ids[vfs.AVStatusInfected])
+		assert.Equal(t, true, changes[ids[vfs.AVStatusInfected]]["deleted"])
+		assert.NotContains(t, changes[ids[vfs.AVStatusInfected]]["doc"], "name")
+		assert.NotContains(t, changes, ids[vfs.AVStatusSkipped])
+		require.Contains(t, changes, ids[vfs.AVStatusClean])
+		assert.Equal(t, vfs.AVStatusClean, changes[ids[vfs.AVStatusClean]]["doc"].(map[string]interface{})["name"])
+
+		changes = feed(desktopToken, "include_docs=true&skip_deleted=true")
+		assert.NotContains(t, changes, ids[vfs.AVStatusInfected])
+		assert.Contains(t, changes, ids[vfs.AVStatusClean])
+
+		// The other clients keep seeing the blocked files.
+		changes = feed(token, "include_docs=true")
+		for _, status := range []string{vfs.AVStatusInfected, vfs.AVStatusSkipped, vfs.AVStatusClean} {
+			require.Contains(t, changes, ids[status])
+			assert.Equal(t, status, changes[ids[status]]["doc"].(map[string]interface{})["name"])
+		}
+
+		e.DELETE("/files/"+dirID).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200)
 		e.DELETE("/files/trash").
 			WithHeader("Authorization", "Bearer "+token).
 			Expect().Status(204)
@@ -614,6 +717,45 @@ func TestFiles(t *testing.T) {
 			WithHeader("Authorization", "Bearer "+token).
 			WithBytes([]byte("baz")).
 			Expect().Status(404)
+	})
+
+	t.Run("CreateOrMoveToTrashedFolder", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		create := func(typ, name string) string {
+			return e.POST("/files/").
+				WithQuery("Name", name).
+				WithQuery("Type", typ).
+				WithHeader("Content-Type", "text/plain").
+				WithHeader("Authorization", "Bearer "+token).
+				Expect().Status(201).
+				JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+				Object().Path("$.data.id").String().NotEmpty().Raw()
+		}
+		trashedID := create("directory", "trashed-destination")
+		dirID := create("directory", "live-dir-to-move")
+		fileID := create("file", "live-file-to-move")
+		e.DELETE("/files/"+trashedID).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200)
+
+		e.POST("/files/"+trashedID).
+			WithQuery("Name", "subdir").
+			WithQuery("Type", "directory").
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(404)
+		for _, destID := range []string{trashedID, consts.TrashDirID} {
+			for typ, id := range map[string]string{"directory": dirID, "file": fileID} {
+				e.PATCH("/files/"+id).
+					WithHeader("Content-Type", "application/json").
+					WithHeader("Authorization", "Bearer "+token).
+					WithJSON(echo.Map{"data": echo.Map{
+						"type":       typ,
+						"id":         id,
+						"attributes": echo.Map{"dir_id": destID},
+					}}).
+					Expect().Status(404)
+			}
+		}
 	})
 
 	t.Run("UploadBadSize", func(t *testing.T) {
@@ -3959,6 +4101,62 @@ func TestFiles(t *testing.T) {
 		ref.ValueEqual("type", "io.cozy.photos.albums")
 	})
 
+	t.Run("FindFilesMangoInvalidBody", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+
+		for body, detail := range map[string]string{
+			"null": "JSON input is malformed",
+			`{"selector":{"type":"file"},"fields":[123]}`: "fields must be an array of strings",
+		} {
+			e.POST("/files/_find").
+				WithHeader("Content-Type", "application/json").
+				WithHeader("Authorization", "Bearer "+token).
+				WithBytes([]byte(body)).
+				Expect().Status(400).
+				Body().Contains(detail)
+		}
+	})
+
+	t.Run("RemoveIncompleteReferencedBy", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		// An older version could store a reference with an empty type or id.
+		album := couchdb.DocReference{Type: consts.PhotosAlbums, ID: "album-kept"}
+		dir, err := vfs.NewDirDocWithPath("WithIncompleteRef", consts.RootDirID, "/", nil)
+		require.NoError(t, err)
+		dir.AddReferencedBy(album, couchdb.DocReference{})
+		require.NoError(t, testInstance.VFS().CreateDir(dir))
+
+		// A token limited to this folder is enough.
+		dirToken, err := testInstance.MakeJWT(consts.ShareAudience, "incomplete-ref", "io.cozy.files", "", time.Now())
+		require.NoError(t, err)
+		rules := permission.Set{permission.Rule{
+			Type:   "io.cozy.files",
+			Verbs:  permission.Verbs(permission.GET, permission.DELETE),
+			Values: []string{dir.ID()},
+		}}
+		expires := time.Now().Add(2 * time.Minute)
+		_, err = permission.CreateShareSet(testInstance, &permission.Permission{Type: "app", Permissions: rules},
+			"", map[string]string{"incomplete-ref": dirToken}, nil, permission.Permission{Permissions: rules}, &expires, false)
+		require.NoError(t, err)
+
+		e.DELETE("/files/"+dir.ID()+"/relationships/referenced_by").
+			WithHeader("Authorization", "Bearer "+dirToken).
+			WithJSON(echo.Map{"data": []couchdb.DocReference{{}}}).
+			Expect().Status(http.StatusOK)
+		dir, err = testInstance.VFS().DirByID(dir.ID())
+		require.NoError(t, err)
+		assert.Equal(t, []couchdb.DocReference{album}, dir.ReferencedBy)
+	})
+
+	t.Run("PatchManyWithMalformedAttributes", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, ts.URL)
+		e.PATCH("/files/").
+			WithHeader("Authorization", "Bearer "+token).
+			WithHeader("Content-Type", "application/json").
+			WithBytes([]byte(`{"data":[{"type":"io.cozy.files","id":"x","attributes":{"name":1}}]}`)).
+			Expect().Status(http.StatusBadRequest)
+	})
+
 	t.Run("MagicFolder", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, ts.URL)
 		magicPath := "/files/" + url.PathEscape("io.cozy.apps/mail")
@@ -4213,6 +4411,22 @@ func TestFiles(t *testing.T) {
 		e.GET("/files/"+legacyID).
 			WithHeader("Authorization", "Bearer "+token).
 			Expect().Status(404)
+	})
+
+	t.Run("FsckIgnoresOldCompressedEntry", func(t *testing.T) {
+		// The old writer stored the buffer before closing the gzip writer:
+		// a readable header, with neither the data nor the trailer.
+		var buf bytes.Buffer
+		gw := gzip.NewWriter(&buf)
+		_, _ = gw.Write([]byte(`[]`))
+		config.GetConfig().CacheStorage.Set("fsck:"+testInstance.DBPrefix(), bytes.Clone(buf.Bytes()), time.Hour)
+		_ = gw.Close()
+
+		e := testutils.CreateTestClient(t, ts.URL)
+		e.GET("/files/fsck").
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200).
+			JSON().Array()
 	})
 
 	t.Run("DirSize", func(t *testing.T) {

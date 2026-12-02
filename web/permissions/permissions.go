@@ -207,7 +207,8 @@ func HandleCreateShareByLink(c echo.Context, inst *instance.Instance, opts Creat
 
 	names := strings.Split(c.QueryParam("codes"), ",")
 	ttl := c.QueryParam("ttl")
-	tiny, _ := strconv.ParseBool(c.QueryParam("tiny"))
+	wantsTiny, _ := strconv.ParseBool(c.QueryParam("tiny"))
+	tiny := false
 	permissionID, err := uuid.NewV7()
 	if err != nil {
 		return err
@@ -220,13 +221,12 @@ func HandleCreateShareByLink(c echo.Context, inst *instance.Instance, opts Creat
 		if d, errd := bigduration.ParseDuration(ttl); errd == nil {
 			ex := time.Now().Add(d)
 			expiresAt = &ex
-			if d.Hours() > 1.0 && tiny {
+			tiny = wantsTiny && d <= middlewares.TinyCodeTTL
+			if wantsTiny && !tiny {
 				inst.Logger().Info("Tiny can not be set to true since duration > 1h")
-				tiny = false
 			}
 		}
 	} else {
-		tiny = false
 		if at, ok := subdoc.ExpiresAt.(string); ok {
 			expires, err := time.Parse(time.RFC3339, at)
 			if err != nil {
@@ -553,6 +553,7 @@ func patchPermission(getPerms getPermsFunc, paramName string) echo.HandlerFunc {
 				}) {
 					return permission.ErrNotParent
 				}
+				toPatch.RemoveRule(r)
 				toPatch.AddRules(r)
 			}
 		}

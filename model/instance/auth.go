@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/crypto"
+	"github.com/cozy/cozy-stack/pkg/limits"
 	"github.com/mssola/user_agent"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -95,6 +97,67 @@ func (i *Instance) HasAuthMode(authMode AuthMode) bool {
 	return i.AuthMode == authMode
 }
 
+// loginBlockTTL is how long the logins are blocked after too many failures.
+const loginBlockTTL = time.Hour
+
+func (i *Instance) loginBlockKey() string { return "login-blocked:" + i.DomainName() }
+
+// countFailedPassphrase counts a wrong passphrase, and blocks the logins past
+// the limit.
+func (i *Instance) countFailedPassphrase() {
+	err := config.GetRateLimiter().CheckRateLimit(i, limits.AuthType)
+	if limits.IsLimitReachedOrExceeded(err) {
+		i.BlockLogin("failed login attempts")
+	}
+}
+
+// countFailedTwoFactor counts a wrong 2FA passcode. Too many in an hour block
+// the logins for one hour. Too many in a month block the instance until an
+// admin unblocks it: only someone who has the passphrase can send them.
+func (i *Instance) countFailedTwoFactor() {
+	limiter := config.GetRateLimiter()
+	if limits.IsLimitReachedOrExceeded(limiter.CheckRateLimit(i, limits.TwoFactorGenerationType)) {
+		i.Logger().WithNamespace("rate_limiting").
+			Warnf("The instance was blocked because of too many wrong 2FA passcodes")
+		i.Blocked = true
+		i.BlockingReason = BlockedLoginFailed.Code
+		if err := Update(i); err != nil {
+			i.Logger().WithNamespace("rate_limiting").Errorf("Cannot block the instance: %s", err)
+			i.BlockLogin("wrong 2FA passcodes")
+		}
+		return
+	}
+	if limits.IsLimitReachedOrExceeded(limiter.CheckRateLimit(i, limits.TwoFactorType)) {
+		limiter.ResetCounter(i, limits.TwoFactorType)
+		i.BlockLogin("wrong 2FA passcodes")
+	}
+}
+
+// BlockLogin makes the instance refuse every passphrase and 2FA passcode for
+// one hour. The sessions and the tokens still work: anyone can send failed
+// attempts, so they must not block the whole instance.
+func (i *Instance) BlockLogin(reason string) {
+	i.Logger().WithNamespace("rate_limiting").
+		Warnf("Logins were blocked because of too many %s", reason)
+	config.GetConfig().CacheStorage.Set(i.loginBlockKey(), []byte("1"), loginBlockTTL)
+}
+
+// UnblockLogin ends a block of the logins, and restarts the counts of failures.
+func (i *Instance) UnblockLogin() {
+	config.GetConfig().CacheStorage.Clear(i.loginBlockKey())
+	limiter := config.GetRateLimiter()
+	for _, ct := range []limits.CounterType{limits.AuthType, limits.TwoFactorType, limits.TwoFactorGenerationType} {
+		limiter.ResetCounter(i, ct)
+	}
+}
+
+// IsLoginBlocked returns true when the logins are blocked after too many
+// failures.
+func (i *Instance) IsLoginBlocked() bool {
+	_, blocked := config.GetConfig().CacheStorage.Get(i.loginBlockKey())
+	return blocked
+}
+
 // GenerateTwoFactorSecrets generates a (token, passcode) pair that can be
 // used as a two factor authentication secret value. The token is used to allow
 // the two-factor form — meaning the user has correctly entered its passphrase
@@ -124,8 +187,13 @@ func (i *Instance) GenerateTwoFactorSecrets() (token []byte, passcode string, er
 }
 
 // ValidateTwoFactorPasscode validates the given (token, passcode) pair for two
-// factor authentication.
+// factor authentication, and counts a wrong passcode. Nothing is counted during
+// a block, nor when no passcode could be right, as without the token that was
+// given after the first factor.
 func (i *Instance) ValidateTwoFactorPasscode(token []byte, passcode string) bool {
+	if i.IsLoginBlocked() || passcode == "" {
+		return false
+	}
 	salt, err := crypto.DecodeAuthMessage(totpMACConfig, i.SessionSecret(), token, nil)
 	if err != nil {
 		return false
@@ -139,7 +207,12 @@ func (i *Instance) ValidateTwoFactorPasscode(token []byte, passcode string) bool
 	}
 	ok, err := totp.ValidateCustom(passcode, base32.StdEncoding.EncodeToString(key),
 		time.Now().UTC(), twoFactorTOTPOptions)
-	return ok && err == nil
+	if !ok || err != nil {
+		i.countFailedTwoFactor()
+		return false
+	}
+	// The block can have started since the first check
+	return !i.IsLoginBlocked()
 }
 
 // GenerateTwoFactorTrustedDeviceSecret generates a token that can be kept by the

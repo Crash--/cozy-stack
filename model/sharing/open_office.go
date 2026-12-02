@@ -243,7 +243,7 @@ func (o *OfficeOpener) openLocalDocument(memberIndex int, readOnly bool) (*apiOf
 	editor.Custom.Customer.Logo = o.Inst.FromURL(&url.URL{Path: "/assets/icon-192.png"})
 	editor.Custom.Customer.Mail = o.Inst.SupportEmailAddress()
 	editor.Custom.Customer.Name = "Twake Workplace"
-	editor.Custom.Customer.WWW = "cozy.io"
+	editor.Custom.Customer.WWW = "twake.app"
 	editor.Custom.Feedback = false
 	editor.Custom.ForceSave = true
 	editor.Custom.GoBack = false
@@ -271,7 +271,7 @@ func (o *OfficeOpener) openSharedDocument(prepared *PreparedRequest) (*apiOffice
 		return nil, ErrInternalServerError
 	}
 	var doc apiOfficeURL
-	if _, err := jsonapi.Bind(res.Body, &doc); err != nil {
+	if _, err := jsonapi.BindResponse(res.Body, &doc); err != nil {
 		return nil, err
 	}
 	publicName, _ := settings.PublicName(o.Inst)

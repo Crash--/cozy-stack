@@ -18,9 +18,14 @@ type Error struct {
 	Status int
 	Type   string
 	Reason string
+	// DocID is set when the error is about one document of a bulk request.
+	DocID string
 }
 
 func (e *Error) Error() string {
+	if e.DocID != "" {
+		return fmt.Sprintf("opensearch: %d %s on %s: %s", e.Status, e.Type, e.DocID, e.Reason)
+	}
 	return fmt.Sprintf("opensearch: %d %s: %s", e.Status, e.Type, e.Reason)
 }
 
@@ -64,8 +69,9 @@ func (c *Client) CreateIndex(ctx context.Context, name string, body any) error {
 }
 
 // Bulk sends NDJSON actions to an index. The action lines must not set
-// _index. OpenSearch answers 200 even when some actions fail, so the first
-// failed action is returned as an error.
+// _index. OpenSearch answers 200 even when some actions fail, so a failed
+// action is returned as an error: one that can be retried (429 or 5xx) if
+// there is one, else the first one.
 func (c *Client) Bulk(ctx context.Context, index string, ndjson []byte) error {
 	var res struct {
 		Errors bool                        `json:"errors"`
@@ -78,26 +84,58 @@ func (c *Client) Bulk(ctx context.Context, index string, ndjson []byte) error {
 	if !res.Errors {
 		return nil
 	}
+	var first *Error
 	for _, item := range res.Items {
 		for _, r := range item {
-			if r.Error != nil {
-				return &Error{Status: r.Status, Type: r.Error.Type, Reason: r.Error.Reason}
+			if r.Error == nil {
+				continue
+			}
+			err := &Error{Status: r.Status, Type: r.Error.Type, Reason: r.Error.Reason, DocID: r.ID}
+			if r.Status == http.StatusTooManyRequests || r.Status >= 500 {
+				return err
+			}
+			if first == nil {
+				first = err
 			}
 		}
+	}
+	if first != nil {
+		return first
 	}
 	return &Error{Status: http.StatusInternalServerError, Reason: "bulk failed"}
 }
 
 type bulkItemResult struct {
+	ID     string     `json:"_id"`
 	Status int        `json:"status"`
 	Error  *errorBody `json:"error"`
 }
 
 // Mget fetches documents of an index by their ids. out receives the raw
-// OpenSearch response ({"docs": [...]}).
+// OpenSearch response ({"docs": [...]}). OpenSearch answers 200 even when some
+// documents cannot be read, so the first one is returned as an error: it must
+// not be taken for a missing document.
 func (c *Client) Mget(ctx context.Context, index string, ids []string, out any) error {
+	var raw json.RawMessage
 	body := map[string]any{"ids": ids}
-	return c.doJSON(ctx, http.MethodPost, "/"+c.IndexName(index)+"/_mget", body, out)
+	if err := c.doJSON(ctx, http.MethodPost, "/"+c.IndexName(index)+"/_mget", body, &raw); err != nil {
+		return err
+	}
+	var res struct {
+		Docs []struct {
+			ID    string     `json:"_id"`
+			Error *errorBody `json:"error"`
+		} `json:"docs"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	for _, doc := range res.Docs {
+		if doc.Error != nil {
+			return &Error{Status: http.StatusServiceUnavailable, Type: doc.Error.Type, Reason: doc.Error.Reason, DocID: doc.ID}
+		}
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // Search runs a search on an index. out receives the raw OpenSearch response.
@@ -105,36 +143,21 @@ func (c *Client) Search(ctx context.Context, index string, body, out any) error 
 	return c.doJSON(ctx, http.MethodPost, "/"+c.IndexName(index)+"/_search", body, out)
 }
 
-// DeleteByQuery deletes the documents of an index that match the query.
-// It returns the first failure if OpenSearch could only complete part of the request.
-func (c *Client) DeleteByQuery(ctx context.Context, index string, query any) error {
+// SearchWithPreference runs a search like Search, on the shard copies chosen
+// by preference: the searches with the same preference get the same scores.
+func (c *Client) SearchWithPreference(ctx context.Context, index, preference string, body, out any) error {
+	path := "/" + c.IndexName(index) + "/_search?preference=" + url.QueryEscape(preference)
+	return c.doJSON(ctx, http.MethodPost, path, body, out)
+}
+
+// DeleteByQuery starts an OpenSearch task that deletes the documents of an
+// index matching the query, at most requestsPerSecond documents per second,
+// and does not wait for it: the failures of the task are not returned.
+func (c *Client) DeleteByQuery(ctx context.Context, index string, query any, requestsPerSecond int) error {
 	body := map[string]any{"query": query}
-	path := "/" + c.IndexName(index) + "/_delete_by_query?conflicts=proceed"
-	var res deleteByQueryResponse
-	if err := c.doJSON(ctx, http.MethodPost, path, body, &res); err != nil {
-		return err
-	}
-	return res.firstFailure()
-}
-
-type deleteByQueryResponse struct {
-	Failures []struct {
-		Status int       `json:"status"`
-		Cause  errorBody `json:"cause"`  // Document failure
-		Reason errorBody `json:"reason"` // Search failure
-	} `json:"failures"`
-}
-
-func (r *deleteByQueryResponse) firstFailure() error {
-	if len(r.Failures) == 0 {
-		return nil
-	}
-	failure := r.Failures[0]
-	detail := failure.Cause
-	if detail.Type == "" {
-		detail = failure.Reason
-	}
-	return &Error{Status: failure.Status, Type: detail.Type, Reason: detail.Reason}
+	path := fmt.Sprintf("/%s/_delete_by_query?conflicts=proceed&wait_for_completion=false&requests_per_second=%d",
+		c.IndexName(index), requestsPerSecond)
+	return c.doJSON(ctx, http.MethodPost, path, body, nil)
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body, out any) error {
@@ -182,18 +205,10 @@ type errorBody struct {
 func parseError(res *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
 	var body struct {
-		deleteByQueryResponse
 		Error json.RawMessage `json:"error"`
 	}
 	e := &Error{Status: res.StatusCode, Reason: strings.TrimSpace(string(data))}
-	if json.Unmarshal(data, &body) != nil {
-		return e
-	}
-	if len(body.Error) == 0 {
-		if failure, ok := body.firstFailure().(*Error); ok {
-			failure.Status = res.StatusCode
-			return failure
-		}
+	if json.Unmarshal(data, &body) != nil || len(body.Error) == 0 {
 		return e
 	}
 	var detail errorBody

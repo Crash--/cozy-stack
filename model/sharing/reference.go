@@ -1,6 +1,8 @@
 package sharing
 
 import (
+	"strings"
+
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
@@ -35,13 +37,30 @@ func (s *Sharing) Provisioned() bool {
 // CheckProvisionedRoot returns ErrProvisionedDrive when dir is the root of a
 // provisioned drive, removed ones included: trashing the root of a drive
 // deletes its sharing, and with it the revision that keeps late commands
-// from bringing it back.
+// from bringing it back. A folder that carries the reference of a provisioned
+// drive is locked too, as trashing it would revoke the drive.
 func CheckProvisionedRoot(db prefixer.Prefixer, dir *vfs.DirDoc) error {
 	if dir == nil {
 		return nil
 	}
-	for _, ref := range dir.ReferencedBy {
-		if ref.Type != consts.Sharings {
+	return checkProvisioned(db, dir.ReferencedBy, "")
+}
+
+// CheckProvisionedReferences returns ErrProvisionedDrive when one of the
+// references is the one that makes dir the root of a provisioned drive. With
+// no dir, any reference to a provisioned drive is refused.
+func CheckProvisionedReferences(db prefixer.Prefixer, dir *vfs.DirDoc, refs ...couchdb.DocReference) error {
+	rootID := ""
+	if dir != nil {
+		rootID = dir.ID()
+	}
+	return checkProvisioned(db, refs, rootID)
+}
+
+func checkProvisioned(db prefixer.Prefixer, refs []couchdb.DocReference, rootID string) error {
+	for _, ref := range refs {
+		// An older version could store an invalid ID
+		if ref.Type != consts.Sharings || ref.ID == "" || strings.HasPrefix(ref.ID, "_") {
 			continue
 		}
 		s, err := FindSharing(db, ref.ID)
@@ -51,9 +70,13 @@ func CheckProvisionedRoot(db prefixer.Prefixer, dir *vfs.DirDoc) error {
 		if err != nil {
 			return err
 		}
-		if s.Owner && s.Provisioned() {
-			return ErrProvisionedDrive
+		if !s.Owner || !s.Provisioned() {
+			continue
 		}
+		if driveRoot, err := s.DriveRootID(); rootID != "" && err == nil && driveRoot != rootID {
+			continue
+		}
+		return ErrProvisionedDrive
 	}
 	return nil
 }

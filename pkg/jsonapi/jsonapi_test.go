@@ -2,6 +2,7 @@ package jsonapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,75 @@ func TestBindNullInput(t *testing.T) {
 	}
 	_, err := BindRelations(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("null")))
 	assert.Equal(t, BadJSON(), err)
+}
+
+type errorAttrs struct{ err error }
+
+func (a *errorAttrs) UnmarshalJSON([]byte) error { return a.err }
+
+func TestBindMalformed(t *testing.T) {
+	var attrs struct {
+		Name string `json:"name"`
+	}
+	for _, body := range []string{"", "[]", `{"data":"x"}`, `{"data":{"attributes":{"name":1}}}`} {
+		_, err := Bind(strings.NewReader(body), &attrs)
+		assert.Equal(t, BadJSON(), err, body)
+		_, err = BindResponse(strings.NewReader(body), &attrs)
+		assert.Error(t, err, body)
+		assert.NotEqual(t, BadJSON(), err, body)
+	}
+	for _, body := range []string{"", "[]", `{"data":"x"}`} {
+		_, err := BindCompound(strings.NewReader(body))
+		assert.Equal(t, BadJSON(), err, body)
+	}
+
+	// The errors of a custom decoder that have a status are kept.
+	for _, precise := range []error{
+		InvalidAttribute("name", errors.New("must be a boolean")),
+		echo.NewHTTPError(http.StatusBadRequest, "bad scope"),
+	} {
+		_, err := Bind(strings.NewReader(`{"data":{"attributes":{}}}`), &errorAttrs{precise})
+		assert.Equal(t, precise, err)
+	}
+	_, err := Bind(strings.NewReader(`{"data":{"attributes":{}}}`), &errorAttrs{errors.New("other")})
+	assert.Equal(t, BadJSON(), err)
+}
+
+func TestBindRelationsMalformed(t *testing.T) {
+	for _, body := range []string{
+		`{`,
+		`{"data":"x"}`,
+		`{"data":[{"type":"","id":""}]}`,
+		`{"data":{"type":"io.cozy.photos.albums","id":""}}`,
+		`{"data":[{"type":"io.cozy.photos.albums","id":"a"},{"id":"b"}]}`,
+		`{"data":{"type":"io.cozy.photos.albums","id":"a"}} {"data":`,
+	} {
+		_, err := BindRelations(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		assert.Equal(t, BadJSON(), err, body)
+	}
+	refs, err := BindRelations(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"data":{"type":"io.cozy.photos.albums","id":"a"}}`+" \n")))
+	assert.NoError(t, err)
+	assert.Equal(t, []couchdb.DocReference{{Type: "io.cozy.photos.albums", ID: "a"}}, refs)
+
+	// Only the removal binder accepts an explicit incomplete identifier, for a
+	// reference stored by an older version; a null member is still refused.
+	empty := `{"data":[{"type":"","id":""}]}`
+	_, err = BindRelations(httptest.NewRequest(http.MethodDelete, "/", strings.NewReader(empty)))
+	assert.Equal(t, BadJSON(), err)
+	refs, err = BindRelationsToRemove(httptest.NewRequest(http.MethodDelete, "/", strings.NewReader(empty)))
+	assert.NoError(t, err)
+	assert.Equal(t, []couchdb.DocReference{{}}, refs)
+	_, err = BindRelationsToRemove(httptest.NewRequest(http.MethodDelete, "/", strings.NewReader(`{"data":[null]}`)))
+	assert.Equal(t, BadJSON(), err)
+
+	// The type of a target file can be omitted, but not its id.
+	refs, err = BindFileTargets(httptest.NewRequest(http.MethodDelete, "/", strings.NewReader(`{"data":[{"id":"a"}]}`)))
+	assert.NoError(t, err)
+	assert.Equal(t, []couchdb.DocReference{{ID: "a"}}, refs)
+	for _, body := range []string{empty, `{"data":{"type":"io.cozy.files"}}`, `{"data":[null]}`} {
+		_, err = BindFileTargets(httptest.NewRequest(http.MethodDelete, "/", strings.NewReader(body)))
+		assert.Equal(t, BadJSON(), err, body)
+	}
 }
 
 func TestJsonapi(t *testing.T) {

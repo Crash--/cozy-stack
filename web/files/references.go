@@ -10,6 +10,7 @@ import (
 
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/permission"
+	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
@@ -192,7 +193,7 @@ func AddReferencesHandler(c echo.Context) error {
 	doctype := c.Param("doctype")
 	id := getDocID(c)
 
-	references, err := jsonapi.BindRelations(c.Request())
+	references, err := jsonapi.BindFileTargets(c.Request())
 	if err != nil {
 		return WrapVfsError(err)
 	}
@@ -206,6 +207,9 @@ func AddReferencesHandler(c echo.Context) error {
 		if middlewares.AllowWholeType(c, permission.PATCH, consts.Files) != nil {
 			return err
 		}
+	}
+	if err := sharing.CheckProvisionedReferences(instance, nil, docRef); err != nil {
+		return WrapVfsError(err)
 	}
 	if err := validateClientReferences(docRef); err != nil {
 		return err
@@ -256,7 +260,7 @@ func RemoveReferencesHandler(c echo.Context) error {
 	doctype := c.Param("doctype")
 	id := getDocID(c)
 
-	references, err := jsonapi.BindRelations(c.Request())
+	references, err := jsonapi.BindFileTargets(c.Request())
 	if err != nil {
 		return WrapVfsError(err)
 	}
@@ -293,6 +297,9 @@ func RemoveReferencesHandler(c echo.Context) error {
 		}
 		if err := checkPerm(c, permission.PATCH, dir, file); err != nil {
 			return err
+		}
+		if err := sharing.CheckProvisionedReferences(instance, dir, docRef); err != nil {
+			return WrapVfsError(err)
 		}
 		if dir != nil {
 			oldDir := dir.Clone()

@@ -1,11 +1,83 @@
 package bitwarden
 
 import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/cozy/cozy-stack/pkg/safehttp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestDownloadIconIsBounded(t *testing.T) {
+	require.NoError(t, safehttp.SetTrustedPrivateNetworks([]string{"127.0.0.0/8"}))
+	t.Cleanup(func() { _ = safehttp.SetTrustedPrivateNetworks(nil) })
+
+	icon := func(body []byte, headers map[string]string) (*Icon, error) {
+		// The body is too long, and it never ends: it must not be read until
+		// the timeout.
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for k, v := range headers {
+				w.Header().Set(k, v)
+			}
+			_, _ = w.Write(body)
+			w.(http.Flusher).Flush()
+			if len(body) > 1 {
+				<-r.Context().Done()
+			}
+		}))
+		defer ts.Close()
+		return downloadIcon(ts.URL)
+	}
+
+	_, err := icon([]byte("x"), map[string]string{"Content-Type": "image/png"})
+	assert.NoError(t, err)
+
+	_, err = icon(make([]byte, maxSize+1), map[string]string{"Content-Type": "image/png"})
+	assert.EqualError(t, err, "Max size exceeded")
+
+	var zipped bytes.Buffer
+	gw := gzip.NewWriter(&zipped)
+	_, err = gw.Write(make([]byte, 10*maxSize))
+	require.NoError(t, err)
+	require.NoError(t, gw.Flush())
+	require.Less(t, zipped.Len(), maxSize)
+	_, err = icon(zipped.Bytes(), map[string]string{"Content-Type": "image/png", "Content-Encoding": "gzip"})
+	assert.EqualError(t, err, "Max size exceeded")
+
+	_, err = icon([]byte("x"), map[string]string{"Content-Type": "image/png; " + strings.Repeat("x", maxMime)})
+	assert.Error(t, err)
+}
+
+func TestCandidateIconsIsBounded(t *testing.T) {
+	// A page that is too long
+	page := strings.Repeat("<p>"+strings.Repeat("x", 4096), 1000)
+	r := strings.NewReader(page)
+	assert.Empty(t, getCandidateIcons("example.com", r))
+	assert.GreaterOrEqual(t, r.Len(), len(page)-maxPage)
+
+	// A token that is too long, after an icon
+	page = `<link rel="icon" href="/ok.png"><link href="` + strings.Repeat("x", 2*maxPage)
+	r = strings.NewReader(page)
+	assert.Equal(t, []string{"https://example.com/ok.png"}, getCandidateIcons("example.com", r))
+	assert.GreaterOrEqual(t, r.Len(), len(page)-2*maxToken)
+
+	// A long inline script before the icon
+	page = "<script>" + strings.Repeat("x", 200<<10) + `</script><link rel="icon" href="/ok.png">`
+	assert.Equal(t, []string{"https://example.com/ok.png"}, getCandidateIcons("example.com", strings.NewReader(page)))
+
+	// Too many icons
+	var icons strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&icons, `<link rel="icon" href="/%d.png">`, i)
+	}
+	assert.Len(t, getCandidateIcons("example.com", strings.NewReader(icons.String())), maxIcons)
+}
 
 func TestValidateDomain(t *testing.T) {
 	err := validateDomain("")

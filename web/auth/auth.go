@@ -29,6 +29,9 @@ const (
 	// CredentialsErrorKey is the key for translating the message showed to the
 	// user when he/she enters incorrect credentials
 	CredentialsErrorKey = "Login Credentials error"
+	// LoginBlockedErrorKey is the key for translating the message showed to the
+	// user when the logins are blocked
+	LoginBlockedErrorKey = "Login Blocked error"
 	// TwoFactorErrorKey is the key for translating the message showed to the
 	// user when he/she enters incorrect two factor secret
 	TwoFactorErrorKey = "Login Two factor error"
@@ -335,6 +338,15 @@ func migrateToHashedPassphrase(inst *instance.Instance, settings *settings.Setti
 	}
 }
 
+// LoginError returns the message for a failed login: the given one, unless the
+// logins are blocked.
+func LoginError(inst *instance.Instance, message string) string {
+	if inst.IsLoginBlocked() {
+		return inst.Translate(LoginBlockedErrorKey)
+	}
+	return message
+}
+
 func login(c echo.Context) error {
 	inst := middlewares.GetInstance(c)
 
@@ -383,8 +395,7 @@ func login(c echo.Context) error {
 			return c.Redirect(http.StatusSeeOther, inst.PageURL("/auth/twofactor", v))
 		}
 	} else { // Bad login passphrase
-		errorMessage := inst.Translate(CredentialsErrorKey)
-		CountFailedPassphrase(inst)
+		errorMessage := LoginError(inst, inst.Translate(CredentialsErrorKey))
 		if wantsJSON(c) {
 			return c.JSON(http.StatusUnauthorized, echo.Map{
 				"error": errorMessage,

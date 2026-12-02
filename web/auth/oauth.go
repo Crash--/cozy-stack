@@ -660,10 +660,9 @@ func (a *AuthorizeHTTPHandler) authorizeSharing(c echo.Context) error {
 		return renderInvalidAuthorizeSharing(c)
 	}
 
-	if !s.Active {
-		if err = s.SendAnswer(instance, params.state); err != nil {
-			return handleAuthorizeSharingError(c, err)
-		}
+	// Two submissions of the form must not send two answers.
+	if err = s.Accept(instance, params.state); err != nil {
+		return handleAuthorizeSharingError(c, err)
 	}
 	redirect := s.RedirectAfterAuthorizeURL(instance)
 	return c.Redirect(http.StatusSeeOther, redirect.String())
@@ -779,8 +778,7 @@ func (a *AuthorizeHTTPHandler) authorizeMove(c echo.Context) error {
 		passcode := c.FormValue("two-factor-passcode")
 		correctPasscode := inst.ValidateTwoFactorPasscode(token, passcode)
 		if !correctPasscode {
-			CountFailedTwoFactor(inst)
-			errorMessage := inst.Translate(TwoFactorErrorKey)
+			errorMessage := LoginError(inst, inst.Translate(TwoFactorErrorKey))
 			mail, _ := inst.SettingsEMail()
 			return c.Render(http.StatusOK, "move_delegated_auth.html", echo.Map{
 				"Domain":           inst.ContextualDomain(),
@@ -804,8 +802,7 @@ func (a *AuthorizeHTTPHandler) authorizeMove(c echo.Context) error {
 	// Check passphrase
 	passphrase := []byte(c.FormValue("passphrase"))
 	if instance.CheckPassphrase(inst, passphrase) != nil {
-		errorMessage := inst.Translate(CredentialsErrorKey)
-		CountFailedPassphrase(inst)
+		errorMessage := LoginError(inst, inst.Translate(CredentialsErrorKey))
 		return c.JSON(http.StatusUnauthorized, echo.Map{
 			"error": errorMessage,
 		})
@@ -900,11 +897,7 @@ type AccessTokenReponse struct {
 }
 
 func LockOAuthClient(inst *instance.Instance, clientID string) (func(), error) {
-	mu := config.Lock().ReadWrite(inst, "oauth/"+clientID)
-	if err := mu.Lock(); err != nil {
-		return nil, err
-	}
-	return mu.Unlock, nil
+	return oauth.LockClient(inst, clientID)
 }
 
 func accessToken(c echo.Context) error {

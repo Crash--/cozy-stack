@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cozy/cozy-stack/model/app"
 	"github.com/cozy/cozy-stack/model/bitwarden/settings"
@@ -25,6 +26,7 @@ import (
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/crypto"
+	"github.com/cozy/cozy-stack/pkg/limits"
 	"github.com/cozy/cozy-stack/pkg/logger"
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
@@ -137,6 +139,12 @@ func GetForOauth(instance *instance.Instance, claims *permission.Claims, client 
 	return pdoc, nil
 }
 
+// TinyCodeTTL is how long a 6-digit code can live, and how long the tiny codes
+// of an instance are refused after too many wrong ones.
+const TinyCodeTTL = time.Hour
+
+var errTooManyTinyCodes = echo.NewHTTPError(http.StatusTooManyRequests, "Too many requests")
+
 var shortCodeRegexp = regexp.MustCompile(`^(\d{6}|(\w|\d){12})\.?$`)
 
 // ExtractClaims parse a JWT, and extracts its claims (if valid).
@@ -246,7 +254,37 @@ func TransformShortcodeToJWT(inst *instance.Instance, token string) (string, err
 	// "." can be added to the token. So, it's better to accept a shortcode
 	// with a final ".", and clean it.
 	token = strings.TrimSuffix(token, ".")
-	return permission.GetTokenFromShortcode(inst, token)
+	if len(token) != consts.TinyCodeLen {
+		return permission.GetTokenFromShortcode(inst, token)
+	}
+
+	// A tiny code is short enough to be guessed. Only the wrong ones count, as
+	// the code is sent with each request of a visitor, but past the limit the
+	// right ones are refused too.
+	cache := config.GetConfig().CacheStorage
+	blockedKey := "tiny-codes-blocked:" + inst.DomainName()
+	if _, blocked := cache.Get(blockedKey); blocked {
+		return "", errTooManyTinyCodes
+	}
+	fullToken, perm, err := permission.GetTokenAndPermissionsFromShortcode(inst, token)
+	// The expiration may have been removed or extended since the code was given.
+	// It is not a guess, so it is not counted.
+	if err == nil && !perm.ExpiresWithin(TinyCodeTTL) {
+		return "", permission.ErrExpiredToken
+	}
+	if err == nil {
+		// The block can have started since the first check
+		if _, blocked := cache.Get(blockedKey); blocked {
+			return "", errTooManyTinyCodes
+		}
+		return fullToken, nil
+	}
+	var httpErr *echo.HTTPError
+	if errors.As(err, &httpErr) && httpErr.Code == http.StatusForbidden &&
+		limits.IsLimitReachedOrExceeded(config.GetRateLimiter().CheckRateLimit(inst, limits.TinyCodeType)) {
+		cache.Set(blockedKey, []byte("1"), TinyCodeTTL)
+	}
+	return "", err
 }
 
 // ParseJWT parses a JSON Web Token, and returns the associated permissions.

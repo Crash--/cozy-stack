@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cozy/cozy-stack/model/bitwarden/settings"
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
 	"github.com/cozy/cozy-stack/model/job"
@@ -44,10 +45,19 @@ func TestSessionCodeCountsFailures(t *testing.T) {
 	tryCode := func(inst *instance.Instance, passphrase, passcode string) canCreateSessionCodeResult {
 		return tryToken(inst, passphrase, "dG9rZW4=", passcode)
 	}
+	// Only the logins are blocked, never the instance.
 	isBlocked := func(inst *instance.Instance) bool {
 		reloaded, err := instance.Get(inst.Domain)
 		require.NoError(t, err)
-		return reloaded.Blocked
+		require.False(t, reloaded.Blocked)
+		return reloaded.IsLoginBlocked()
+	}
+	// endBlock does as if one hour has passed.
+	endBlock := func(inst *instance.Instance) {
+		config.GetConfig().CacheStorage.Clear("login-blocked:" + inst.Domain)
+		for _, ct := range []limits.CounterType{limits.AuthType, limits.TwoFactorType, limits.TwoFactorGenerationType} {
+			config.GetRateLimiter().ResetCounter(inst, ct)
+		}
 	}
 
 	t.Run("Passphrase", func(t *testing.T) {
@@ -55,33 +65,77 @@ func TestSessionCodeCountsFailures(t *testing.T) {
 		setup := testutils.NewSetup(t, t.Name())
 		inst := setup.GetTestInstance(&lifecycle.Options{Passphrase: "MyPassphrase", KdfIterations: 5000, Key: "xxx"})
 
-		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "wrong", ""))
+		assert.ErrorIs(t, instance.CheckPassphrase(inst, []byte("wrong")), instance.ErrInvalidPassphrase)
 		assert.False(t, isBlocked(inst))
 		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "wrong", ""))
 		assert.True(t, isBlocked(inst))
+
+		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "MyPassphrase", ""))
+		params := lifecycle.PassParameters{Pass: []byte("MyNewPassphrase"), Iterations: 5000, Key: "xxx"}
+		assert.ErrorIs(t, lifecycle.UpdatePassphrase(inst, []byte("MyPassphrase"), "", nil, params), instance.ErrLoginBlocked)
+		// The passphrase is not accepted as its own hint either.
+		setting, err := settings.Get(inst)
+		require.NoError(t, err)
+		assert.ErrorIs(t, lifecycle.CheckHint(inst, setting, "MyPassphrase"), instance.ErrLoginBlocked)
+
+		// The failures during the block don't count.
+		config.GetRateLimiter().ResetCounter(inst, limits.AuthType)
+		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "wrong", ""))
+		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "wrong", ""))
+		// An admin can end the block.
+		unblocked := false
+		require.NoError(t, lifecycle.Patch(inst, &lifecycle.Options{Blocked: &unblocked}))
+		assert.Equal(t, cannotCreateSessionCode, tryCode(inst, "wrong", ""))
+		assert.False(t, isBlocked(inst))
+
+		endBlock(inst)
+		assert.Equal(t, allowedToCreateSessionCode, tryCode(inst, "MyPassphrase", ""))
 	})
 
 	t.Run("TwoFactor", func(t *testing.T) {
-		// The second wrong passcode exceeds the limit, and as no restart of the
-		// count is allowed, the instance is blocked.
-		setTestLimit(t, limits.TwoFactorType, 0)
-		setTestLimit(t, limits.TwoFactorGenerationType, 0)
+		// The second wrong passcode passes the limit, and blocks the logins.
+		setTestLimit(t, limits.TwoFactorType, 1)
 		setup := testutils.NewSetup(t, t.Name())
 		inst := setup.GetTestInstance(&lifecycle.Options{Passphrase: "MyPassphrase", KdfIterations: 5000, Key: "xxx"})
 		require.NoError(t, lifecycle.UpdateAuthMode(inst, instance.TwoFactorMail))
 
-		// The request without a code only asks for one: it is not counted.
-		assert.Equal(t, need2FAToCreateSessionCode, tryCode(inst, "MyPassphrase", ""))
-		assert.Equal(t, need2FAToCreateSessionCode, tryCode(inst, "MyPassphrase", "000000"))
+		token, passcode, err := inst.GenerateTwoFactorSecrets()
+		require.NoError(t, err)
+		wrong := "000000"
+		if passcode == wrong {
+			wrong = "111111"
+		}
+		try := func(token, code string) {
+			assert.Equal(t, need2FAToCreateSessionCode, tryToken(inst, "MyPassphrase", token, code))
+		}
+
+		// The request without a code only asks for one: it is not counted. With a
+		// token that this instance has not given, no code can be right.
+		try(string(token), "")
+		try("dG9rZW4=", wrong)
+		try("dG9rZW4=", wrong)
+		try(string(token), wrong)
 		assert.False(t, isBlocked(inst))
-		assert.Equal(t, need2FAToCreateSessionCode, tryCode(inst, "MyPassphrase", "000000"))
+		try(string(token), wrong)
 		assert.True(t, isBlocked(inst))
+		assert.False(t, inst.ValidateTwoFactorPasscode(token, passcode))
+
+		// The failures during the block don't count.
+		config.GetRateLimiter().ResetCounter(inst, limits.TwoFactorType)
+		config.GetRateLimiter().ResetCounter(inst, limits.TwoFactorGenerationType)
+		inst.ValidateTwoFactorPasscode(token, wrong)
+		inst.ValidateTwoFactorPasscode(token, wrong)
+		config.GetConfig().CacheStorage.Clear("login-blocked:" + inst.Domain)
+		inst.ValidateTwoFactorPasscode(token, wrong)
+		assert.False(t, isBlocked(inst))
+
+		endBlock(inst)
+		assert.True(t, inst.ValidateTwoFactorPasscode(token, passcode))
 	})
 
-	t.Run("TwoFactorCodeStillValidAtThreshold", func(t *testing.T) {
-		// Passing the limit restarts the count without sending a new passcode,
-		// so the passcode the client was given still validates with its token.
-		setTestLimit(t, limits.TwoFactorType, 0)
+	t.Run("TwoFactorWrongCodesSendNoMail", func(t *testing.T) {
+		// The wrong passcodes don't send a new passcode, so the passcode the
+		// client was given still validates with its token.
 		setup := testutils.NewSetup(t, t.Name())
 		inst := setup.GetTestInstance(&lifecycle.Options{Passphrase: "MyPassphrase", KdfIterations: 5000, Key: "xxx"})
 		require.NoError(t, lifecycle.UpdateAuthMode(inst, instance.TwoFactorMail))
@@ -110,5 +164,42 @@ func TestSessionCodeCountsFailures(t *testing.T) {
 		assert.False(t, isBlocked(inst))
 		assert.Equal(t, before, mails(), "no passcode the client cannot use was sent")
 		assert.Equal(t, allowedToCreateSessionCode, tryToken(inst, "MyPassphrase", string(token), passcode))
+	})
+
+	t.Run("TwoFactorBlocksTheInstance", func(t *testing.T) {
+		// The third wrong passcode in the month blocks the instance, until an
+		// admin unblocks it.
+		setTestLimit(t, limits.TwoFactorGenerationType, 2)
+		setup := testutils.NewSetup(t, t.Name())
+		inst := setup.GetTestInstance(&lifecycle.Options{Passphrase: "MyPassphrase", KdfIterations: 5000, Key: "xxx"})
+		require.NoError(t, lifecycle.UpdateAuthMode(inst, instance.TwoFactorMail))
+		token, passcode, err := inst.GenerateTwoFactorSecrets()
+		require.NoError(t, err)
+		wrong := "000000"
+		if passcode == wrong {
+			wrong = "111111"
+		}
+		reload := func() *instance.Instance {
+			reloaded, err := instance.Get(inst.Domain)
+			require.NoError(t, err)
+			return reloaded
+		}
+
+		assert.False(t, inst.ValidateTwoFactorPasscode(token, wrong))
+		assert.False(t, inst.ValidateTwoFactorPasscode(token, wrong))
+		assert.False(t, reload().Blocked)
+		assert.False(t, inst.ValidateTwoFactorPasscode(token, wrong))
+		blocked := reload()
+		assert.True(t, blocked.Blocked)
+		assert.Equal(t, instance.BlockedLoginFailed.Code, blocked.BlockingReason)
+
+		// The counts restart with the unblock, so one more wrong code is fine.
+		unblocked := false
+		require.NoError(t, lifecycle.Patch(blocked, &lifecycle.Options{Blocked: &unblocked}))
+		inst = reload()
+		assert.False(t, inst.Blocked)
+		assert.False(t, inst.ValidateTwoFactorPasscode(token, wrong))
+		assert.False(t, reload().Blocked)
+		assert.True(t, inst.ValidateTwoFactorPasscode(token, passcode))
 	})
 }

@@ -366,6 +366,14 @@ The response body is the sharing, as for `GET /sharings/:id`.
 Unless stated otherwise, a permission on the whole `io.cozy.files` doctype is
 required to use the following routes.
 
+The files and directories served by these routes, like the items of a shared
+drive in `GET /files/recents`, have their links under `/sharings/drives/:id/`
+(`links.self`, the thumbnail links, the links of the relationships), so that a
+member can use them as they are on their own instance. The link to the parent
+of the root of the drive is given to the owner only, as this parent is outside
+the drive. The links of the `referenced_by`, `contents` and
+`not_synchronized_on` relationships have no drive route yet.
+
 Authorization is resolved against the **effective access** of the target file
 or folder, not only the membership of the route's shared drive. The effective
 access combines every sharing scope applying to the target (the sharing of
@@ -386,7 +394,8 @@ member:
   item; a move (the `parent` relationship) additionally requires effective
   write on the destination folder;
 - `POST /sharings/drives/:id/:file-id/copy` requires effective read on the
-  source file and effective write on the destination folder;
+  source file, which must be in the drive, and effective write on the
+  destination folder;
 - open routes (`GET /sharings/drives/:id/notes/:file-id/open`, `GET
   /sharings/drives/:id/office/:file-id/open`, `GET
   /sharings/drives/:id/editor/:file-id/open`) require effective read on the
@@ -398,15 +407,15 @@ member:
   effective write access opens the file in read-write mode (unless they
   explicitly pass `ReadOnly=true`); in that case the returned sharecode is
   minted from the nearest sharing scope that grants the effective write (e.g.
-  a nested drive), never from the drive whose route was called when that
-  drive only grants read: the share-interact permission set covers the whole
+  a nested drive), never from a scope above the drive whose route was called,
+  nor from this drive when it only grants read: the share-interact permission set covers the whole
   drive, and a code scoped beyond the member's effective write would let them
   write files they cannot write;
 - trash routes (`POST`/`DELETE /sharings/drives/:id/trash/:file-id`) target
   files outside every sharing scope: restore and destroy require effective
   write on the folder the file would be restored to (or on its first
   existing ancestor when the original folder hierarchy was deleted, as the
-  restore recreates it there);
+  restore recreates it there), and this folder must be in the drive;
 - temporary download links (`POST /sharings/drives/:id/downloads` and `POST
   /sharings/drives/:id/archive`) require effective read on every target
   before minting the link. A target outside every sharing scope of the
@@ -461,6 +470,19 @@ Drive tokens (share-interact) are checked against the member's effective read ac
 Download the file prepared by the `POST /sharings/drives/:id/downloads` call above. The `:fake-name` segment is ignored by the server — it exists solely so browsers use it as the suggested save-as filename.
 
 Does not require an `Authorization` header (the secret acts as the credential).
+
+### GET /sharings/drives/:id/:file-id/thumbnails/:secret/:format
+
+Serve a thumbnail of an image or a PDF of a shared drive. Identical call to
+[`GET /files/:file-id/thumbnails/:secret/:format`](files.md#get-filesfile-idthumbnailssecretformat)
+but over a shared drive: the link is the one given in the `links` of the file
+(`tiny`, `small`, `medium`, `large`) by the other routes of the drive.
+
+Does not require an `Authorization` header, so that a browser can load it as a
+plain image: the secret acts as the credential, and expires 10 minutes after
+its creation. The link should be treated as a capability. A request that
+reaches the owner with the token of a member is still checked against the
+effective read access of that member on the file.
 
 ### POST /sharings/drives/:id/archive
 
@@ -668,9 +690,8 @@ This endpoint returns the size taken by the files in a directory inside a shared
 drive, including those in subdirectories.
 
 The `files_count` attribute is the number of files in the directory, including
-those in subdirectories (directories are not counted). If the directory has
-more than 10 000 subdirectories, only the first 10 000 are taken into account
-for `size` and `files_count`.
+those in subdirectories (directories are not counted). The totals may be
+approximate if files are moved or changed while the request is running.
 
 This route is supported only for directory-root shared drives. File-root shared
 drives return `422 Unprocessable Entity`.
@@ -1172,7 +1193,7 @@ drives return `422 Unprocessable Entity`.
 Return the parameters to build the URL where the note can be opened.
 Identical to [`GET /notes/:file-id/open`](notes.md#get-notesidopen).
 
-Drive tokens (share-interact) are checked against the member's effective read access on the target; a target outside every sharing scope of the caller is answered `404 Not Found`. The opening is forced read-only (the sharecode resolves to a `share-preview` permission) when the member lacks effective write access on the target. Otherwise the sharecode is minted from the nearest sharing scope that grants the effective write.
+Drive tokens (share-interact) are checked against the member's effective read access on the target; a target outside every sharing scope of the caller is answered `404 Not Found`. The opening is forced read-only (the sharecode resolves to a `share-preview` permission) when the member lacks effective write access on the target. Otherwise the sharecode is minted from the nearest sharing scope that grants the effective write, at or below the root of the drive of the route.
 
 ## Office
 

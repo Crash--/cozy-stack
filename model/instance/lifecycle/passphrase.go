@@ -192,6 +192,9 @@ func UpdatePassphrase(
 	if len(params.Pass) == 0 {
 		return instance.ErrMissingPassphrase
 	}
+	if inst.IsLoginBlocked() {
+		return instance.ErrLoginBlocked
+	}
 	// With two factor authentication, we do not check the validity of the
 	// current passphrase, but the validity of the pair passcode/token which has
 	// been exchanged against the current passphrase.
@@ -200,10 +203,7 @@ func UpdatePassphrase(
 			return instance.ErrInvalidTwoFactor
 		}
 	} else {
-		// the needUpdate flag is not checked against since the passphrase will be
-		// regenerated with updated parameters just after, if the passphrase match.
-		_, err := crypto.CompareHashAndPassphrase(inst.PassphraseHash, current)
-		if err != nil {
+		if instance.CheckPassphrase(inst, current) != nil {
 			return instance.ErrInvalidPassphrase
 		}
 	}
@@ -347,8 +347,12 @@ func CheckHint(inst *instance.Instance, setting *settings.Settings, hint string)
 	salt := inst.PassphraseSalt()
 	iterations := setting.PassphraseKdfIterations
 	hashed, _ := crypto.HashPassWithPBKDF2([]byte(hint), salt, iterations)
-	if err := instance.CheckPassphrase(inst, hashed); err == nil {
+	err := instance.CheckPassphrase(inst, hashed)
+	if err == nil {
 		return ErrHintSameAsPassword
+	}
+	if errors.Is(err, instance.ErrLoginBlocked) {
+		return err
 	}
 	return nil
 }

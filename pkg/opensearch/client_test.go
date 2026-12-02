@@ -73,6 +73,10 @@ func TestSearch(t *testing.T) {
 	assert.JSONEq(t, `{"size":20}`, rec.body)
 	require.Len(t, out.Hits.Hits, 1)
 	assert.Equal(t, "a", out.Hits.Hits[0].ID)
+
+	require.NoError(t, c.SearchWithPreference(context.Background(), "files_v1", "bob.example.net", map[string]any{"size": 20}, &out))
+	assert.Equal(t, "/test-files_v1/_search", rec.path)
+	assert.Equal(t, "preference=bob.example.net", rec.query)
 }
 
 func TestMget(t *testing.T) {
@@ -82,42 +86,26 @@ func TestMget(t *testing.T) {
 	assert.Equal(t, "/test-share_scopes_v1/_mget", rec.path)
 	assert.JSONEq(t, `{"ids":["a","b"]}`, rec.body)
 	assert.Contains(t, out, "docs")
+
+	t.Run("a document that cannot be read is an error", func(t *testing.T) {
+		c, _ := newTestClient(t, 200, `{"docs":[{"_id":"a","found":false},
+			{"_id":"b","error":{"type":"no_shard_available_action_exception","reason":"No shard available"}}]}`)
+		err := c.Mget(context.Background(), "share_scopes_v1", []string{"a", "b"}, &out)
+		var osErr *Error
+		require.True(t, errors.As(err, &osErr))
+		assert.Equal(t, "no_shard_available_action_exception", osErr.Type)
+		assert.Equal(t, "No shard available", osErr.Reason)
+		assert.Equal(t, "b", osErr.DocID)
+	})
 }
 
 func TestDeleteByQuery(t *testing.T) {
-	c, rec := newTestClient(t, 200, `{"deleted":3,"version_conflicts":1,"failures":[]}`)
+	c, rec := newTestClient(t, 200, `{"task":"node:42"}`)
 	query := map[string]any{"term": map[string]string{"owner_instance_id": "alice.example.net"}}
-	require.NoError(t, c.DeleteByQuery(context.Background(), "files_v1", query))
+	require.NoError(t, c.DeleteByQuery(context.Background(), "files_v1", query, 500))
 	assert.Equal(t, "/test-files_v1/_delete_by_query", rec.path)
-	assert.Equal(t, "conflicts=proceed", rec.query)
+	assert.Equal(t, "conflicts=proceed&wait_for_completion=false&requests_per_second=500", rec.query)
 	assert.JSONEq(t, `{"query":{"term":{"owner_instance_id":"alice.example.net"}}}`, rec.body)
-}
-
-func TestDeleteByQueryFailures(t *testing.T) {
-	const failedDeletes = `{"deleted":3,"failures":[
-		{"id":"a","status":403,"cause":{"type":"security_exception","reason":"delete denied"}},
-		{"id":"b","status":429,"cause":{"type":"rejected_execution_exception","reason":"queue full"}}
-	]}`
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   Error
-	}{
-		{"partial success", 200, failedDeletes, Error{403, "security_exception", "delete denied"}},
-		{"failed deletes", 429, failedDeletes, Error{429, "security_exception", "delete denied"}},
-		{"failed shard", 503, `{"failures":[{"shard":0,"status":503,
-			"reason":{"type":"search_context_missing_exception","reason":"scroll expired"}}]}`,
-			Error{503, "search_context_missing_exception", "scroll expired"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _ := newTestClient(t, tc.status, tc.body)
-			err := c.DeleteByQuery(context.Background(), "files_v1", map[string]any{"match_all": map[string]any{}})
-			var osErr *Error
-			require.ErrorAs(t, err, &osErr)
-			assert.Equal(t, tc.want, *osErr)
-		})
-	}
 }
 
 func TestBulk(t *testing.T) {
@@ -134,13 +122,25 @@ func TestBulk(t *testing.T) {
 	t.Run("a failed item is an error", func(t *testing.T) {
 		c, _ := newTestClient(t, 200, `{"errors":true,"items":[
 			{"index":{"status":201}},
-			{"index":{"status":400,"error":{"type":"mapper_parsing_exception","reason":"failed to parse"}}}]}`)
+			{"index":{"_id":"b","status":400,"error":{"type":"mapper_parsing_exception","reason":"failed to parse"}}}]}`)
 		err := c.Bulk(context.Background(), "files_v1", ndjson)
 		var osErr *Error
 		require.True(t, errors.As(err, &osErr))
 		assert.Equal(t, 400, osErr.Status)
 		assert.Equal(t, "mapper_parsing_exception", osErr.Type)
 		assert.Equal(t, "failed to parse", osErr.Reason)
+		assert.Equal(t, "b", osErr.DocID)
+	})
+
+	t.Run("a failed item that can be retried comes first", func(t *testing.T) {
+		c, _ := newTestClient(t, 200, `{"errors":true,"items":[
+			{"index":{"_id":"b","status":400,"error":{"type":"mapper_parsing_exception","reason":"failed to parse"}}},
+			{"index":{"_id":"c","status":429,"error":{"type":"es_rejected_execution_exception","reason":"queue full"}}}]}`)
+		err := c.Bulk(context.Background(), "files_v1", ndjson)
+		var osErr *Error
+		require.True(t, errors.As(err, &osErr))
+		assert.Equal(t, 429, osErr.Status)
+		assert.Equal(t, "c", osErr.DocID)
 	})
 }
 

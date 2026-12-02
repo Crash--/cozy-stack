@@ -113,7 +113,7 @@ Date: Mon, 19 Sep 2016 12:35:08 GMT
 #### Status codes
 
 - 201 Created, when the directory has been successfully created
-- 404 Not Found, when the parent directory does not exist
+- 404 Not Found, when the parent directory does not exist or is in the trash
 - 409 Conflict, when a directory with the same name already exists
 - 422 Unprocessable Entity, when the `Type`, `Name`, or `MetadataID` parameter
   is missing or invalid
@@ -407,9 +407,8 @@ This endpoint returns the size taken by the files in a directory, including
 those in subdirectories.
 
 The `files_count` attribute is the number of files in the directory, including
-those in subdirectories (directories are not counted). If the directory has
-more than 10 000 subdirectories, only the first 10 000 are taken into account
-for `size` and `files_count`.
+those in subdirectories (directories are not counted). The totals may be
+approximate if files are moved or changed while the request is running.
 
 #### Request
 
@@ -575,6 +574,7 @@ There are a few specificities:
 - it is wrapped in the VFS lock to avoid seeing inconsistent results
 - it automatically skips design docs
 - if the requests is coming from an OAuth client, it excludes the files and directories that are in a not synchronized folder
+- when the antivirus is enabled, and with `include_docs=true` only, it hides from the OAuth clients of kind `desktop` the files that the antivirus configuration forbids to download: such a file is either left out of the feed, or replaced by a deleted entry when a client may have downloaded it during the scan. A file in the trash is kept as is. See [Allowed actions and sync clients](workers.md#allowed-actions-and-sync-clients) for the details and the known limits. `/data/io.cozy.files/_changes` applies the same rule.
 - it only supports the options `since`, `limit`, and `include_docs` of CouchDB
 - it has an option `fields` to only include those fields in the results
 - it has an option `include_file_path` to add the `path` for files
@@ -794,6 +794,106 @@ Content-Type: application/json
 ```
 
 
+### POST `/files/search`
+
+Searches the files and folders by their name, among those of the user and
+those of the shared drives the user is a member of. The search is case and
+accent insensitive, matches parts of words, and the results are sorted by
+relevance. Trashed files are not returned.
+
+It needs the server-side file search to be configured (the `search` section of
+the configuration), and a permission on the whole `io.cozy.files` doctype.
+
+The request body has `q`, the text to search, with 1 to 256 characters. The
+query string can have:
+
+| Parameter    | Description                                                     |
+| ------------ | --------------------------------------------------------------- |
+| page[limit]  | the number of results of the page (20 by default, 100 max)      |
+| page[cursor] | the cursor of the next page, from `links.next`                  |
+
+`links.next` gives both parameters: to get the next page, send the same `q` to
+this link. A page can have fewer results than `page[limit]`, even if there are
+more pages: results whose parent folder is no longer visible to the user are
+left out.
+
+Each result has the `path` of the file or folder, as the user sees it. For a
+file of a shared drive, it starts with the name of the root folder of the
+drive, and `driveId` is the id of the drive sharing. For the file of a
+single-file drive, it is only its name (`/report.pdf`). Results of a drive whose
+owner is not on this stack cluster are left out.
+
+#### Request
+
+```http
+POST /files/search?page[limit]=2 HTTP/1.1
+Accept: application/vnd.api+json
+Content-Type: application/json
+```
+
+```json
+{
+  "q": "report"
+}
+```
+
+#### Response
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/vnd.api+json
+```
+
+```json
+{
+  "data": [
+    {
+      "type": "io.cozy.files",
+      "id": "9152d568-7e7c-11e6-a377-37cbfb190b4b",
+      "attributes": {
+        "name": "Quarterly report.pdf",
+        "type": "file",
+        "mime": "application/pdf",
+        "class": "pdf",
+        "updated_at": "2026-11-15T10:00:00Z",
+        "dir_id": "fce1a6c0-dfc5-11e5-8d1a-1f854d4aaf81",
+        "path": "/Documents/2026/Quarterly report.pdf"
+      },
+      "meta": {}
+    },
+    {
+      "type": "io.cozy.files",
+      "id": "5ef0c2b6-c25b-11ef-9e5e-cfb0a8a4a4bd",
+      "attributes": {
+        "name": "Team report.odt",
+        "type": "file",
+        "mime": "application/vnd.oasis.opendocument.text",
+        "class": "text",
+        "updated_at": "2026-11-14T09:00:00Z",
+        "dir_id": "6a3b1c5e-c25b-11ef-8f2c-77c3d3e1a2f0",
+        "path": "/Team/Reports/Team report.odt",
+        "driveId": "aae62886e79611e8a81dbb9c4d0d0cd0"
+      },
+      "meta": {}
+    }
+  ],
+  "links": {
+    "next": "/files/search?page%5Bcursor%5D=WzEuNSwiYWxpY2UuY296eS5sb2NhbGhvc3Q6ZjEiXQ&page%5Blimit%5D=2"
+  },
+  "meta": {
+    "count": 2
+  }
+}
+```
+
+#### Status codes
+
+- 200 OK, for a page of results (possibly empty)
+- 400 Bad Request, when `q` is missing or too long, `page[limit]` is not a
+  positive integer, or the cursor is invalid
+- 403 Forbidden, without a permission on the whole `io.cozy.files` doctype
+- 503 Service Unavailable, when search is not configured, or when it fails
+
 ### DELETE /files/:dir-id
 
 Put a directory and its subtree in the trash. It requires the permissions on
@@ -810,7 +910,8 @@ A file is a binary content with some metadata.
 
 ### POST /files/:dir-id
 
-Upload a file in the directory identified by `:dir-id`.
+Upload a file in the directory identified by `:dir-id`. The upload can be
+resumed after an interruption, see [resumable uploads](#resumable-uploads).
 
 The `:dir-id` can be a [magic folder ID](#magic-folders).
 
@@ -884,7 +985,7 @@ Hello world!
 #### Status codes
 
 - 201 Created, when the file has been successfully created
-- 404 Not Found, when the parent directory does not exist
+- 404 Not Found, when the parent directory does not exist or is in the trash
 - 409 Conflict, when a file with the same name already exists
 - 412 Precondition Failed, when the md5sum is `Content-MD5` is not equal to
   the md5sum computed by the server
@@ -1045,6 +1146,148 @@ Location: https://cozy.example.com/files/9152d568-7e7c-11e6-a377-37cbfb190b4b
 
 **Note**: see [references of documents in VFS](references-docs-in-vfs.md) for
 more informations about the references field.
+
+### Resumable uploads
+
+`POST /files/:dir-id` and `PUT /files/:file-id` accept the [Resumable Uploads
+for HTTP](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-15.txt)
+protocol. An upload interrupted by a lost connection, a suspended app or a
+pause asked by the user goes on from the last byte received by the server,
+instead of starting again. The design is explained in
+[Resumable uploads](files-resumable-upload.md).
+
+The protocol is used only when the request has the
+`Upload-Draft-Interop-Version` header set to `6` (draft -05, spoken by
+`URLSession` on iOS 18.1+ and macOS, and by `tus-js-client`) or `10` (draft
+-15), and the `Upload-Complete` header. Other requests are handled as before,
+except a request with `Upload-Complete: ?0` (no content) when the upload cannot
+be resumable (another interop version, or a storage without resumable
+uploads): it gets a `501 Not Implemented` with an `application/problem+json`
+body instead of creating an empty file, and the client sends the whole content
+in one request.
+The query-string and the headers are the same as for a normal upload. The
+`Content-MD5` header, when given, is checked against the whole file.
+
+A request that sends the whole content (`Upload-Complete: ?1`) with a
+`Content-Length` up to the part size (16 MiB by default) is a normal upload.
+Otherwise, the server creates an upload resource, announces it with a `104
+Upload Resumption Supported` interim response, with a `Location` header like
+`/files/uploads/:upload-id`, and writes the content as it arrives:
+
+- `HEAD /files/uploads/:upload-id` returns the number of bytes kept by the
+  server in `Upload-Offset`, and `Upload-Complete: ?1` when the upload is
+  finished.
+- `PATCH /files/uploads/:upload-id`, with `Content-Type:
+  application/partial-upload`, appends the content at the offset given in
+  `Upload-Offset`. It must be the offset of the server, or the response is a
+  `409 Conflict` with the expected offset. `Upload-Complete: ?1` marks the last
+  bytes: the response is then the same as for a normal upload (`201 Created`
+  for a new file, `200 OK` for a new version). Any size works for a `PATCH`,
+  but a request smaller than the part size makes the server copy the bytes
+  received since the last part again: a client that sends the content in
+  slices should make them at least as large as the part size.
+- `DELETE /files/uploads/:upload-id` cancels the upload and frees the storage.
+
+The upload resource requires the same permissions as the request that has
+created it. Browsers do not see the `104` response: a web client creates the
+upload first with an empty request (`Upload-Complete: ?0`), takes the `Location`
+of the `201 Created` response, then sends the content with `PATCH` requests.
+
+To pause, the client stops the request in progress. To resume, it asks the
+offset with `HEAD`, and sends the rest with `PATCH`. When a request is
+interrupted, the server keeps the bytes received so far: just after a cut, the
+`HEAD` can take a few seconds, while the server waits for the interrupted
+request to save them. When the offset
+returned by `HEAD` is the size of the file but `Upload-Complete` is `?0`, the
+server has received everything but has not finished creating the file: the
+client sends a `PATCH` with no content and `Upload-Complete: ?1`.
+
+A response with `Upload-Complete: ?1` is the final answer for the upload: the
+file, or the reason why it cannot be created (wrong `Content-MD5`, name
+already taken, quota, etc.). After any other error, the client can resume the
+upload.
+
+An upload without any new byte for 7 days is removed, with its content. When
+the upload is finished, the server keeps its state for 7 days: `HEAD` returns
+`Upload-Complete: ?1`, and the request that has completed the upload, when it
+is sent again, gets the final response again, so a client that has lost this
+response does not upload the file a second time. An upload in progress is
+also removed when the storage of the instance is migrated.
+An upload that does not exist (expired, cancelled, or never created) returns
+`404 Not Found` with an `application/problem+json` body. An account can have
+20 uploads in progress, and an instance 200: above, a request with
+`Upload-Complete: ?0` returns `429 Too Many Requests`, and a request with the
+whole content is a normal upload. These values are in the
+`fs.resumable_uploads` section of the configuration.
+
+Uploads to shared drives, from a `SourceURL`, and of notes are normal uploads.
+A request without the content (`Upload-Complete: ?0`) gets `501 Not
+Implemented` for them, and nothing is created or imported.
+
+#### Request
+
+```http
+POST /files/fce1a6c0-dfc5-11e5-8d1a-1f854d4aaf81?Type=file&Name=video.mp4 HTTP/1.1
+Content-Length: 104857600
+Content-Type: video/mp4
+Upload-Complete: ?1
+Upload-Draft-Interop-Version: 6
+Host: cozy.example.com
+
+...
+```
+
+#### Response
+
+```http
+HTTP/1.1 104 Upload Resumption Supported
+Location: /files/uploads/b5wqkmrsnxcftjglo3ywb72qza
+Upload-Draft-Interop-Version: 6
+Upload-Limit: max-size=5368709120, expires=604800
+```
+
+The connection is lost after 40 MB.
+
+#### Request
+
+```http
+HEAD /files/uploads/b5wqkmrsnxcftjglo3ywb72qza HTTP/1.1
+Upload-Draft-Interop-Version: 6
+Host: cozy.example.com
+```
+
+#### Response
+
+```http
+HTTP/1.1 204 No Content
+Cache-Control: no-store
+Upload-Complete: ?0
+Upload-Offset: 40000000
+```
+
+#### Request
+
+```http
+PATCH /files/uploads/b5wqkmrsnxcftjglo3ywb72qza HTTP/1.1
+Content-Length: 64857600
+Content-Type: application/partial-upload
+Upload-Complete: ?1
+Upload-Draft-Interop-Version: 6
+Upload-Offset: 40000000
+Host: cozy.example.com
+
+...
+```
+
+#### Response
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/vnd.api+json
+Upload-Complete: ?1
+```
+
+The body is the same as for a normal upload.
 
 ### POST /files/upload/metadata
 
@@ -1215,7 +1458,8 @@ a new secret.
 
 ### PUT /files/:file-id
 
-Overwrite a file
+Overwrite a file. The upload can be resumed after an interruption, see
+[resumable uploads](#resumable-uploads).
 
 The `updated_at` field will be the first value in this list:
 
@@ -1356,7 +1600,8 @@ Accept: application/vnd.api+json
 #### Status codes
 
 - 201 Created, when the file has been successfully copied
-- 404 Not Found, when the file does not exist
+- 404 Not Found, when the file does not exist, or when the destination directory
+  is in the trash
 - 409 Conflict, when a file with the same name as the copy would have already exists
 - 413 Payload Too Large, when there is not enough available space on the cozy
   to copy the file
@@ -1556,7 +1801,7 @@ Content-Type: application/vnd.api+json
 - 403 Forbidden, when the permission does not allow PATCH on the target, or
   POST on the destination directory of a move
 - 404 Not Found, when the file/directory wasn't existing, or when the
-  destination parent doesn't exist
+  destination parent doesn't exist or is in the trash
 - 412 Precondition Failed, when the `If-Match` header is set and doesn't match
   the last revision of the file/directory
 - 422 Unprocessable Entity, when the sent data is invalid, or when the move
@@ -2345,7 +2590,7 @@ Content-Type: application/vnd.api+json
 
 ### POST /files/trash/:file-id
 
-Restore the file with the `file-id` identifiant into its `restore_path`. If a file already exists at the restore path with the same name, a suffix will be added to avoid any conflict.
+Restore the file with the `file-id` identifiant into its `restore_path`. If a file already exists at the restore path with the same name, a suffix will be added to avoid any conflict. If the `restore_path` is in the trash, the file is restored at the root.
 
 The file's `trashed` attributes will be set to false.
 

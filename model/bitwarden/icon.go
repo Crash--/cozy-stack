@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,10 @@ import (
 const (
 	cacheTTL = 7 * 24 * time.Hour // 1 week
 	maxSize  = 100000             // 100kb
+	maxPage  = 1 << 20            // 1MB
+	maxMime  = 100
+	maxToken = 256 << 10 // 256kb, more than most inline scripts and styles
+	maxIcons = 5
 )
 
 var (
@@ -117,7 +122,8 @@ func getPage(domain string) (io.ReadCloser, error) {
 }
 
 func getCandidateIcons(domain string, r io.Reader) []string {
-	tokenizer := html.NewTokenizer(r)
+	tokenizer := html.NewTokenizer(io.LimitReader(r, maxPage))
+	tokenizer.SetMaxBuf(maxToken)
 	candidates := make(map[string]int)
 
 	// Consider only the first 1000 tokens, as the candidates icons must be in
@@ -146,7 +152,8 @@ func getCandidateIcons(domain string, r io.Reader) []string {
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return candidates[sorted[i]] > candidates[sorted[j]]
 	})
-	return sorted
+	// The clone frees the other candidates
+	return slices.Clone(sorted[:min(len(sorted), maxIcons)])
 }
 
 // getLinkIcon returns the href and the priority for the link.
@@ -245,7 +252,7 @@ func downloadIcon(u string) (*Icon, error) {
 	if res.StatusCode != http.StatusOK {
 		return nil, errors.New("Not status OK")
 	}
-	b, err := io.ReadAll(res.Body)
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxSize+1))
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +266,7 @@ func downloadIcon(u string) (*Icon, error) {
 		Mime: res.Header.Get(echo.HeaderContentType),
 		Body: b,
 	}
-	if strings.Split(ico.Mime, "/")[0] != "image" {
+	if len(ico.Mime) > maxMime || strings.Split(ico.Mime, "/")[0] != "image" {
 		return nil, errors.New("Invalid mime-type")
 	}
 	return &ico, nil

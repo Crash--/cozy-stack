@@ -294,6 +294,11 @@ func createDriveForMember(c echo.Context, owner *instance.Instance, parent *shar
 			return jsonapi.BadRequest(errors.New("a recipient has no email address or instance"))
 		}
 	}
+	// The guard finds the member in the other sharings by an email and an
+	// address that are not verified: the token must allow the new root.
+	if _, _, err := loadDirOrFileFromParam(c, owner, permission.POST); err != nil {
+		return err
+	}
 	newSharing, err := sharing.CreateDrive(owner, c.Param("file-id"), req.Description, parent.AppSlug)
 	if err != nil {
 		return wrapDriveRootErrors(err)
@@ -453,17 +458,22 @@ func checkDriveMemberRead(c echo.Context, inst *instance.Instance, targetID stri
 // ALL verbs, so the member's read-only restriction is enforced at the
 // application layer. It also requires effective read on the target. Returns
 // false for non-member tokens (owner, share-by-link): the VFS check in the
-// open handlers governs them.
-func driveOpenReadOnly(c echo.Context, inst *instance.Instance, fileID string) (bool, error) {
+// open handlers governs them. The write needs the scope from which
+// FileOpener.GetSharecode mints the code, so that the notes, office and editor
+// follow the same rule.
+func driveOpenReadOnly(c echo.Context, inst *instance.Instance, s *sharing.Sharing, fileID string) (bool, error) {
 	member := GetSharedDriveMember(c)
 	if member == nil {
 		return false, nil
 	}
-	ea, err := authorizeDriveTarget(inst, member, fileID)
-	if err != nil {
+	if _, err := authorizeDriveTarget(inst, member, fileID); err != nil {
 		return false, err
 	}
-	return !ea.Can(permission.PUT), nil
+	sc, err := sharing.NewAccessResolver(inst).NearestWritableSharing(fileID, member, s.SID)
+	if err != nil {
+		return false, wrapErrors(err)
+	}
+	return sc == nil, nil
 }
 
 // ReadMetadataFromPath allows to get file/dir information for a path.
@@ -920,7 +930,7 @@ func GetShortcut(c echo.Context, inst *instance.Instance, s *sharing.Sharing) er
 // The recipient is proxied to the owner by proxy(); this handler only runs
 // on the owner.
 func OpenNoteURL(c echo.Context, inst *instance.Instance, s *sharing.Sharing) error {
-	forced, err := driveOpenReadOnly(c, inst, c.Param("file-id"))
+	forced, err := driveOpenReadOnly(c, inst, s, c.Param("file-id"))
 	if err != nil {
 		return err
 	}
@@ -932,7 +942,7 @@ func OpenNoteURL(c echo.Context, inst *instance.Instance, s *sharing.Sharing) er
 // drive. The recipient is proxied to the owner by proxy(); this handler only
 // runs on the owner.
 func OpenOffice(c echo.Context, inst *instance.Instance, s *sharing.Sharing) error {
-	forced, err := driveOpenReadOnly(c, inst, c.Param("file-id"))
+	forced, err := driveOpenReadOnly(c, inst, s, c.Param("file-id"))
 	if err != nil {
 		return err
 	}
@@ -944,7 +954,7 @@ func OpenOffice(c echo.Context, inst *instance.Instance, s *sharing.Sharing) err
 // shared drive. The recipient is proxied to the owner by proxy(); this
 // handler only runs on the owner.
 func OpenEditor(c echo.Context, inst *instance.Instance, s *sharing.Sharing) error {
-	forced, err := driveOpenReadOnly(c, inst, c.Param("file-id"))
+	forced, err := driveOpenReadOnly(c, inst, s, c.Param("file-id"))
 	if err != nil {
 		return err
 	}
@@ -1649,7 +1659,7 @@ func drivesRoutes(router *echo.Group) {
 	drive.POST("/:file-id/copy", proxy(CopyFile, true))
 	drive.POST("/:file-id/drives", proxy(CreateNestedSharedDriveHandler, true), prepareNestedDriveRecipients)
 
-	drive.GET("/:file-id/thumbnails/:secret/:format", proxy(ThumbnailHandler, true))
+	drive.GET("/:file-id/thumbnails/:secret/:format", proxy(ThumbnailHandler, false))
 
 	drive.POST("/downloads", proxy(FileDownloadCreateHandler, true))
 	drive.GET("/downloads/:secret/:fake-name", proxy(FileDownloadHandler, false))
@@ -1885,7 +1895,7 @@ func guardSharedDriveRouteForMember(c echo.Context, inst *instance.Instance, s *
 	// the effective write access on the folder the file would be restored
 	// to (which is also where destroy removes it from, logically).
 	if route == "/sharings/drives/:id/trash/:file-id" {
-		return checkTrashEffectiveAccess(inst, fileID, member)
+		return checkTrashEffectiveAccess(c, inst, fileID, member)
 	}
 
 	// Write routes without a file target create content at the drive root:
@@ -1948,8 +1958,10 @@ func checkEffectiveAccessForMember(inst *instance.Instance, targetID string, ver
 // the check walks up from the restore folder to the first existing ancestor
 // (the restore recreates the missing hierarchy under it via MkdirAll) and
 // resolves the effective access there. A file whose restore folder is in no
-// sharing scope (e.g. trashed from outside any drive) is rejected.
-func checkTrashEffectiveAccess(inst *instance.Instance, fileID string, member *sharing.Member) error {
+// sharing scope (e.g. trashed from outside any drive) is rejected. The member
+// is found by an email and an address that are not verified, so the token
+// must also allow the restore folder: it ties the file to this drive.
+func checkTrashEffectiveAccess(c echo.Context, inst *instance.Instance, fileID string, member *sharing.Member) error {
 	fs := inst.VFS()
 	dir, file, err := fs.DirOrFileByID(fileID)
 	if err != nil {
@@ -1963,7 +1975,10 @@ func checkTrashEffectiveAccess(inst *instance.Instance, fileID string, member *s
 	if err != nil {
 		return files.WrapVfsError(err)
 	}
-	return checkEffectiveAccessForMember(inst, ancestor.ID(), permission.POST, member)
+	if err := checkEffectiveAccessForMember(inst, ancestor.ID(), permission.POST, member); err != nil {
+		return err
+	}
+	return middlewares.AllowVFS(c, permission.POST, ancestor)
 }
 
 func sharedDrivePermissionCheck(method, path string) (shouldCheck bool, requireWrite bool) {

@@ -18,7 +18,7 @@
       <input type="hidden" name="shortcut" value="{{.Shortcut}}" />
       <main class="wrapper">
         <header class="wrapper-top">
-          <a href="https://cozy.io/" class="btn p-2 d-sm-none">
+          <a href="https://twake.app/" class="btn p-2 d-sm-none">
             		<img src="{{asset .Domain "/images/logo-light.svg"}}" alt="Twake Workplace" class="logo" />
           </a>
         </header>
@@ -42,9 +42,6 @@
               {{if .NotEmailError}}{{t "Sharing URL Not email error"}}{{end}}
             </div>
             {{end}}
-          </div>
-          <div class="align-self-start">
-            <a href="https://manager.cozycloud.cc/v2/cozy/remind">{{t "Sharing Forgotten URL"}}</a>
           </div>
         </div>
 

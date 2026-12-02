@@ -232,6 +232,17 @@ func (h *HTTPHandler) registerPassphraseFlagship(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
+// setsFirstPassphrase tells if the request comes from an app that asks the user
+// for their first passphrase: the flagship app and Cozy Pass.
+func setsFirstPassphrase(c echo.Context) bool {
+	if actor, ok := middlewares.GetActor(c); ok && actor.Flagship {
+		return true
+	}
+	pdoc, err := middlewares.GetPermission(c)
+	return err == nil && pdoc.Type == permission.TypeWebapp &&
+		pdoc.SourceID == consts.Apps+"/"+consts.PassSlug
+}
+
 func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 	inst := middlewares.GetInstance(c)
 	currentSession, hasSession := middlewares.GetSession(c)
@@ -268,6 +279,8 @@ func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 		// CLI can force the passphrase
 		if _, ok := middlewares.GetCLIPermission(c); ok {
 			canForce = true
+		} else if !setsFirstPassphrase(c) {
+			return middlewares.ErrForbidden
 		}
 
 		// On cozy with OIDC and empty vault, the password can be forced to
@@ -285,7 +298,7 @@ func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 		}
 
 		if !canForce {
-			err = fmt.Errorf("Bitwarden extension has already been installed on this Cozy, cannot force update the passphrase.")
+			err = fmt.Errorf("Bitwarden extension has already been installed on this Twake, cannot force update the passphrase.")
 			return jsonapi.BadRequest(err)
 		}
 
@@ -311,7 +324,8 @@ func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 
 	// Else, we keep going on the standard checks (2FA, current passphrase, ...)
 	if inst.HasAuthMode(instance.TwoFactorMail) && len(args.TwoFactorToken) == 0 {
-		if instance.CheckPassphrase(inst, currentPassphrase) == nil {
+		err = instance.CheckPassphrase(inst, currentPassphrase)
+		if err == nil {
 			var twoFactorToken []byte
 			twoFactorToken, err = lifecycle.SendTwoFactorPasscode(inst)
 			if err != nil {
@@ -321,7 +335,9 @@ func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 				"two_factor_token": twoFactorToken,
 			})
 		}
-		auth.CountFailedPassphrase(inst)
+		if errors.Is(err, instance.ErrLoginBlocked) {
+			return jsonapi.BadRequest(err)
+		}
 		return instance.ErrInvalidPassphrase
 	}
 
@@ -342,12 +358,6 @@ func (h *HTTPHandler) updatePassphrase(c echo.Context) error {
 			Key:        args.Key,
 		})
 	if err != nil {
-		switch {
-		case errors.Is(err, instance.ErrInvalidPassphrase):
-			auth.CountFailedPassphrase(inst)
-		case errors.Is(err, instance.ErrInvalidTwoFactor):
-			auth.CountFailedTwoFactor(inst)
-		}
 		return jsonapi.BadRequest(err)
 	}
 
@@ -379,8 +389,10 @@ func (h *HTTPHandler) checkPassphrase(c echo.Context) error {
 		return jsonapi.BadRequest(err)
 	}
 
-	if instance.CheckPassphrase(inst, []byte(args.Passphrase)) != nil {
-		auth.CountFailedPassphrase(inst)
+	if err := instance.CheckPassphrase(inst, []byte(args.Passphrase)); err != nil {
+		if errors.Is(err, instance.ErrLoginBlocked) {
+			return jsonapi.Forbidden(err)
+		}
 		return jsonapi.Forbidden(instance.ErrInvalidPassphrase)
 	}
 

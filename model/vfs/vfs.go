@@ -42,6 +42,12 @@ const (
 	// VersionsDirName is the path of the directory where old versions of files
 	// are persisted.
 	VersionsDirName = "/.cozy_versions"
+	// UploadsDirName is the path of the directory where the content of the
+	// resumable uploads in progress is kept, on the local file system.
+	UploadsDirName = "/.cozy_uploads"
+	// UploadsObjectPrefix is the prefix of the objects used by the resumable
+	// uploads, on Swift and S3.
+	UploadsObjectPrefix = "uploads/"
 )
 
 const conflictFormat = "%s (%s)"
@@ -58,12 +64,12 @@ var ErrSkipDir = errors.New("skip directories")
 // recursivity allowed is reached when browsing the index tree.
 var ErrWalkOverflow = errors.New("vfs: walk overflow")
 
-// CreateOptions is used for options on the create file operation
+// CreateOptions is used for options on the create file and directory operations
 type CreateOptions int
 
 const (
 	// AllowCreationInTrash is an option to allow bypassing the rule that
-	// forbids the creation of file in the trash.
+	// forbids the creation of files and directories in the trash.
 	AllowCreationInTrash CreateOptions = 1 + iota
 )
 
@@ -84,7 +90,7 @@ type Fs interface {
 	// version of the given file.
 	OpenFileVersion(doc *FileDoc, version *Version) (File, error)
 	// CreateDir is used to create a new directory from its document.
-	CreateDir(doc *DirDoc) error
+	CreateDir(doc *DirDoc, opts ...CreateOptions) error
 	// CreateFile creates a new file or update the content of an existing file.
 	// The first argument contains the document of the new or update version of
 	// the file. The second argument is the optional old document of the old
@@ -254,6 +260,11 @@ type Indexer interface {
 	DirBatch(*DirDoc, couchdb.Cursor) ([]DirOrFileDoc, error)
 	DirLength(*DirDoc) (int, error)
 	DirChildExists(dirID, filename string) (bool, error)
+	// CheckParentNotInTrash returns ErrParentInTrash if the directory is the
+	// trash or is inside it, and ErrParentDoesNotExist if it is gone. The VFS
+	// calls it under its write lock, as the directory may have been trashed or
+	// destroyed since the caller read it.
+	CheckParentNotInTrash(dirID string) error
 	BatchDelete([]couchdb.Doc) error
 
 	// CreateVersion adds a version to the CouchDB index.
@@ -837,7 +848,14 @@ func getRestoreDir(fs VFS, name, restorePath string) (*DirDoc, error) {
 	// For instance, when trying the restore the baz file inside
 	// TrashDirName/foo/bar/baz/quz, it should extract the "foo" (root) and
 	// "bar/baz" (rest) parts of the path.
-	if restorePath == "" {
+	//
+	// A restore path inside the trash, for a live file that was trashed from a
+	// trashed folder, is ignored: nothing can be restored there.
+	//
+	// XXX sharing.RestoreFolder must be kept in sync, as the members of a drive
+	// are authorized on it.
+	if restorePath == "" || IsInTrash(restorePath) {
+		restorePath = ""
 		name = strings.TrimPrefix(name, TrashDirName+"/")
 		split := strings.Index(name, "/")
 		if split >= 0 {
@@ -847,7 +865,7 @@ func getRestoreDir(fs VFS, name, restorePath string) (*DirDoc, error) {
 			if err != nil {
 				return nil, err
 			}
-			if doc.RestorePath != "" {
+			if doc.RestorePath != "" && !IsInTrash(doc.RestorePath) {
 				restorePath = path.Join(doc.RestorePath, doc.DocName, rest)
 			}
 		}

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 
 	"github.com/cozy/cozy-stack/model/bitwarden/settings"
@@ -28,6 +29,9 @@ func sendMagicLink(c echo.Context) error {
 
 	redirect := c.FormValue("redirect")
 	if err := lifecycle.SendMagicLink(inst, redirect); err != nil {
+		if errors.Is(err, lifecycle.ErrMagicLinkNotAvailable) {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 		return err
 	}
 	return c.Render(http.StatusOK, "error.html", echo.Map{
@@ -118,8 +122,7 @@ func loginWithMagicLinkAndPassword(c echo.Context) error {
 	// Check passphrase
 	passphrase := []byte(c.FormValue("passphrase"))
 	if instance.CheckPassphrase(inst, passphrase) != nil {
-		errorMessage := inst.Translate(CredentialsErrorKey)
-		CountFailedPassphrase(inst)
+		errorMessage := LoginError(inst, inst.Translate(CredentialsErrorKey))
 		return c.JSON(http.StatusUnauthorized, echo.Map{
 			"error": errorMessage,
 		})
@@ -168,9 +171,8 @@ func magicLinkFlagship(c echo.Context) error {
 
 	if inst.HasAuthMode(instance.TwoFactorMail) {
 		if instance.CheckPassphrase(inst, []byte(args.Passphrase)) != nil {
-			CountFailedPassphrase(inst)
 			return c.JSON(http.StatusUnauthorized, echo.Map{
-				"error": "passphrase is required as second authentication factor",
+				"error": LoginError(inst, "passphrase is required as second authentication factor"),
 			})
 		}
 	}

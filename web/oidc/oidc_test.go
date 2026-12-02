@@ -26,6 +26,7 @@ import (
 	"github.com/cozy/cozy-stack/pkg/assets/dynamic"
 	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
+	"github.com/cozy/cozy-stack/pkg/limits"
 	"github.com/cozy/cozy-stack/tests/testutils"
 	"github.com/cozy/cozy-stack/web/auth"
 	"github.com/cozy/cozy-stack/web/errors"
@@ -504,6 +505,26 @@ func TestOidc(t *testing.T) {
 			WithQueryString(redirectURL.RawQuery). // Reuse the query for the request above.
 			Expect().Status(303).
 			Header("Location").Equal(testInstance.DefaultRedirection().String())
+	})
+
+	t.Run("TooManyLogins", func(t *testing.T) {
+		old := limits.GetMaximumLimit(limits.OIDCLoginType)
+		limits.SetMaximumLimit(limits.OIDCLoginType, 0)
+		t.Cleanup(func() {
+			limits.SetMaximumLimit(limits.OIDCLoginType, old)
+			config.GetRateLimiter().ResetCounter(testInstance, limits.OIDCLoginType)
+		})
+		e := testutils.CreateTestClient(t, ts.URL)
+		e.GET("/oidc/login").
+			WithHost(testInstance.Domain).
+			WithRedirectPolicy(httpexpect.DontFollowRedirects).
+			WithQueryString(redirectURL.RawQuery).
+			Expect().Status(404)
+		// Neither the instance nor the logins by passphrase are blocked.
+		reloaded, err := instance.Get(testInstance.Domain)
+		require.NoError(t, err)
+		assert.False(t, reloaded.Blocked)
+		assert.False(t, reloaded.IsLoginBlocked())
 	})
 
 	t.Run("RedirectOnlyToTheInstance", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
+	"golang.org/x/text/unicode/norm"
 )
 
 // FileDocument is a file or folder in the files_v1 index. It has no path
@@ -18,11 +19,18 @@ type FileDocument struct {
 	DirID           string `json:"dir_id"`
 	ScopedDirKey    string `json:"scoped_dir_key"`
 	Type            string `json:"type"`
-	Name            string `json:"name"`
-	Mime            string `json:"mime,omitempty"`
-	Class           string `json:"class,omitempty"`
-	UpdatedAt       string `json:"updated_at,omitempty"`
-	Trashed         bool   `json:"trashed"`
+	// Name is composed (NFC), as the queries; DisplayName is the name as
+	// stored, when it differs from its NFC form.
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
+	Mime        string `json:"mime,omitempty"`
+	Class       string `json:"class,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+	Trashed     bool   `json:"trashed"`
+	// OwnerUID is the id of the instance in the global CouchDB, set by the
+	// indexer: it is new at each creation, so an instance created again with
+	// the domain of a destroyed one does not match its leftover docs.
+	OwnerUID string `json:"owner_uid,omitempty"`
 }
 
 // Key returns the key of a document of an instance in the search indices.
@@ -42,6 +50,7 @@ func NewFileDocument(domain string, doc couchdb.JSONDoc) (*FileDocument, bool) {
 		return nil, false
 	}
 	str := func(key string) string { s, _ := doc.M[key].(string); return s }
+	name := str("name")
 
 	fd := &FileDocument{
 		ResourceKey:     Key(domain, id),
@@ -49,10 +58,13 @@ func NewFileDocument(domain string, doc couchdb.JSONDoc) (*FileDocument, bool) {
 		DocID:           id,
 		DirID:           str("dir_id"),
 		Type:            str("type"),
-		Name:            str("name"),
+		Name:            norm.NFC.String(name),
 		Mime:            str("mime"),
 		Class:           str("class"),
 		UpdatedAt:       str("updated_at"),
+	}
+	if fd.Name != name {
+		fd.DisplayName = name
 	}
 	if fd.Type != consts.FileType && fd.Type != consts.DirType {
 		return nil, false

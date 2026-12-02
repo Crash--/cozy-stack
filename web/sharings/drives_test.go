@@ -24,6 +24,7 @@ import (
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
 	"github.com/cozy/cozy-stack/model/job"
+	"github.com/cozy/cozy-stack/model/permission"
 	"github.com/cozy/cozy-stack/model/session"
 	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
@@ -38,6 +39,7 @@ import (
 	"github.com/cozy/cozy-stack/tests/testutils"
 	"github.com/cozy/cozy-stack/web"
 	"github.com/cozy/cozy-stack/web/auth"
+	"github.com/cozy/cozy-stack/web/data"
 	"github.com/cozy/cozy-stack/web/errors"
 	"github.com/cozy/cozy-stack/web/files"
 	"github.com/cozy/cozy-stack/web/middlewares"
@@ -716,7 +718,8 @@ func setupDriveAutoAcceptEnv(t *testing.T, ownerAnswerDelay time.Duration) *driv
 		config.DefaultInstanceContext: map[string]interface{}{
 			"sharing": map[string]interface{}{
 				"auto_accept_trusted": true,
-				"trusted_domains":     []interface{}{"cozy.local", "example.com"},
+				// 127.0.0.1 as the tests give the URL of the server to the sender
+				"trusted_domains": []interface{}{"cozy.local", "example.com", "127.0.0.1"},
 			},
 		},
 	}
@@ -1174,6 +1177,7 @@ func runCoreSharedDrivesTests(t *testing.T, method DriveCreationMethod) {
 	})
 	ownerAppToken := generateAppToken(ownerInstance, "drive", "io.cozy.files")
 	tsOwner := ownerSetup.GetTestServerMultipleRoutes(map[string]func(*echo.Group){
+		"/data":     data.Routes,
 		"/files":    files.Routes,
 		"/notes":    notes.Routes,
 		"/sharings": sharings.Routes,
@@ -1464,9 +1468,69 @@ func runCoreSharedDrivesTests(t *testing.T, method DriveCreationMethod) {
 			WithHeader("Authorization", "Bearer "+ownerAppToken).
 			Expect().Status(403)
 
+		// The reference to the sharing is what locks the root: a token limited
+		// to this folder must not remove it.
 		dir, err := ownerInstance.VFS().DirByID(productID)
 		require.NoError(t, err)
+		album := couchdb.DocReference{Type: consts.PhotosAlbums, ID: "album"}
+		incomplete := couchdb.DocReference{Type: consts.Sharings}
+		deleted := couchdb.DocReference{Type: consts.Sharings, ID: "deleted-sharing"}
+		dir.AddReferencedBy(album, incomplete, deleted)
+		require.NoError(t, couchdb.UpdateDoc(ownerInstance, dir))
+		dirToken, err := ownerInstance.CreateShareCode("link", "")
+		require.NoError(t, err)
+		rules := permission.Set{permission.Rule{Type: consts.Files, Verbs: permission.ALL, Values: []string{productID}}}
+		_, err = permission.CreateShareSet(ownerInstance, nil, "", map[string]string{"link": dirToken}, nil,
+			permission.Permission{Permissions: rules}, nil, true)
+		require.NoError(t, err)
+		for _, token := range []string{ownerAppToken, dirToken} {
+			eOwner.DELETE("/files/"+productID+"/relationships/referenced_by").
+				WithHeader("Authorization", "Bearer "+token).
+				WithJSON(echo.Map{"data": []couchdb.DocReference{s.DocReference()}}).
+				Expect().Status(403)
+		}
+		eOwner.DELETE("/data/"+consts.Sharings+"/"+sharingID+"/relationships/references").
+			WithHeader("Authorization", "Bearer "+ownerAppToken).
+			WithJSON(echo.Map{"data": []couchdb.DocReference{{Type: consts.Files, ID: productID}}}).
+			Expect().Status(403)
+		eOwner.DELETE("/files/"+productID+"/relationships/referenced_by").
+			WithHeader("Authorization", "Bearer "+dirToken).
+			WithJSON(echo.Map{"data": []couchdb.DocReference{album, incomplete, deleted}}).
+			Expect().Status(200)
+
+		// Only the stack can put this reference, on a folder or on a file.
+		other, err := vfs.Mkdir(ownerInstance.VFS(), "/Not the root "+sharingID, nil)
+		require.NoError(t, err)
+		otherFile := createFile(t, eOwner, other.ID(), "with-ref.txt", ownerAppToken)
+		for _, id := range []string{other.ID(), otherFile} {
+			eOwner.POST("/files/"+id+"/relationships/referenced_by").
+				WithHeader("Authorization", "Bearer "+ownerAppToken).
+				WithJSON(echo.Map{"data": []couchdb.DocReference{s.DocReference()}}).
+				Expect().Status(403)
+		}
+		eOwner.POST("/data/"+consts.Sharings+"/"+sharingID+"/relationships/references").
+			WithHeader("Authorization", "Bearer "+ownerAppToken).
+			WithJSON(echo.Map{"data": []couchdb.DocReference{{Type: consts.Files, ID: otherFile}}}).
+			Expect().Status(403)
+		// A folder that has it anyway is locked, as trashing it would revoke the
+		// drive, but the reference can be removed from it.
+		other.AddReferencedBy(s.DocReference(), incomplete)
+		require.NoError(t, couchdb.UpdateDoc(ownerInstance, other))
+		eOwner.DELETE("/files/"+other.ID()).
+			WithHeader("Authorization", "Bearer "+ownerAppToken).
+			Expect().Status(403)
+		eOwner.DELETE("/files/"+other.ID()+"/relationships/referenced_by").
+			WithHeader("Authorization", "Bearer "+ownerAppToken).
+			WithJSON(echo.Map{"data": []couchdb.DocReference{s.DocReference(), incomplete}}).
+			Expect().Status(200)
+		eOwner.DELETE("/files/"+other.ID()).
+			WithHeader("Authorization", "Bearer "+ownerAppToken).
+			Expect().Status(200)
+
+		dir, err = ownerInstance.VFS().DirByID(productID)
+		require.NoError(t, err)
 		require.Equal(t, "/Product team", dir.Fullpath)
+		require.Equal(t, []couchdb.DocReference{s.DocReference()}, dir.ReferencedBy)
 		s, err = sharing.FindSharing(ownerInstance, sharingID)
 		require.NoError(t, err)
 		require.True(t, s.Active)
@@ -2519,7 +2583,7 @@ func TestInvalidSharingDiscoveryShowsErrorPage(t *testing.T) {
 	assertInvalidSharingUnavailableErrorPage(t, body)
 }
 
-func TestSendAnswerIsIdempotentAfterStaleConflict(t *testing.T) {
+func TestConcurrentAcceptsSendOneAnswer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
 	}
@@ -2556,7 +2620,7 @@ func TestSendAnswerIsIdempotentAfterStaleConflict(t *testing.T) {
 		attempt := attempt
 		go func() {
 			<-start
-			errs <- attempt.SendAnswer(env.betty, state)
+			errs <- attempt.Accept(env.betty, state)
 		}()
 	}
 	close(start)
@@ -2571,6 +2635,7 @@ func TestSendAnswerIsIdempotentAfterStaleConflict(t *testing.T) {
 	require.True(t, recipientSharing.Active)
 	require.Len(t, recipientSharing.Members, 2)
 	require.Equal(t, sharing.MemberStatusReady, recipientSharing.Members[1].Status)
+	requireSameDriveCredentials(t, env.acme, recipientSharing)
 }
 
 func TestDriveAutoAcceptAfterDiscoveryAuthorizeDoesNotConflict(t *testing.T) {
@@ -2906,6 +2971,17 @@ func TestSharedDriveDelegatedRecipientAddition(t *testing.T) {
 	})
 
 	t.Run("CredentialsArePersistedBeforeCozyAutoAccept", func(t *testing.T) {
+		cfg := config.GetConfig()
+		prevContexts := cfg.Contexts
+		cfg.Contexts = map[string]interface{}{
+			config.DefaultInstanceContext: map[string]interface{}{
+				"sharing": map[string]interface{}{
+					"auto_accept_trusted": true,
+					"trusted_domains":     []interface{}{"127.0.0.1"},
+				},
+			},
+		}
+		t.Cleanup(func() { cfg.Contexts = prevContexts })
 		sharingID := createAcceptedSharedDriveForRecipient(
 			t,
 			env,
@@ -5155,6 +5231,58 @@ func TestSharedDriveFileCopy(t *testing.T) {
 			WithBytes([]byte("")).
 			Expect().Status(404)
 	})
+
+	t.Run("CannotCopyFileOfAnotherSharing", func(t *testing.T) {
+		eA, eB, _ := env.createClients(t)
+		drive, err := sharing.FindSharing(env.acme, env.firstSharingID)
+		require.NoError(t, err)
+		betty := drive.Members[1]
+		require.Equal(t, "betty@example.net", betty.Email)
+
+		// The member is found in the other sharing by email, or by the address
+		// that moved sets, but the token of the drive gives no access to it.
+		for name, match := range map[string]sharing.Member{
+			"Email":    {Email: betty.Email},
+			"Instance": {Instance: betty.Instance},
+		} {
+			rootID := createRootDirectory(t, eA, "Other sharing by "+name, env.acmeToken)
+			other := createTestSharing(t, env.acme, rootID, true)
+			other.Members[1].Email, other.Members[1].Instance = match.Email, match.Instance
+			require.NoError(t, couchdb.UpdateDoc(env.acme, other))
+			fileID := createFile(t, eA, rootID, "OtherSharing"+name+".txt", env.acmeToken)
+
+			eB.POST("/sharings/drives/"+env.firstSharingID+"/"+fileID+"/copy").
+				WithQuery("DirID", env.productDirID).
+				WithHeader("Authorization", "Bearer "+env.bettyToken).
+				WithBytes([]byte("")).
+				Expect().Status(403)
+		}
+		eA.GET("/files/"+env.productDirID).
+			WithHeader("Authorization", "Bearer "+env.acmeToken).
+			Expect().Status(200).
+			Body().NotContains("OtherSharing")
+	})
+
+	t.Run("ShareByLinkCannotCopyFileOutsideOfIt", func(t *testing.T) {
+		eA, _, _ := env.createClients(t)
+
+		// A link that can write in Product, but not read Meetings.
+		payload := makeSharedDrivePermissionPayloadWithVerbs(t, consts.Files,
+			[]string{env.productDirID}, []string{"GET", "POST"}, nil)
+		_, attrs := createSharedDrivePermission(t, eA, env.firstSharingID, env.acmeToken, "link", "", payload)
+		code := attrs.Value("codes").Object().Value("link").String().NotEmpty().Raw()
+
+		eA.POST("/sharings/drives/"+env.firstSharingID+"/"+env.checklistID+"/copy").
+			WithQuery("DirID", env.productDirID).
+			WithQuery("Name", "CopiedByLink.txt").
+			WithHeader("Authorization", "Bearer "+code).
+			WithBytes([]byte("")).
+			Expect().Status(403)
+		eA.GET("/files/"+env.productDirID).
+			WithHeader("Authorization", "Bearer "+env.acmeToken).
+			Expect().Status(200).
+			Body().NotContains("CopiedByLink")
+	})
 }
 
 func TestSharedDriveMetadata(t *testing.T) {
@@ -6611,7 +6739,7 @@ func TestSharedDriveGroupDynamicMembership(t *testing.T) {
 			"sharing": map[string]interface{}{
 				"auto_accept_trusted_contacts": true,
 				"auto_accept_trusted":          true,
-				"trusted_domains":              []interface{}{"cozy.local", "example.com"},
+				"trusted_domains":              []interface{}{"cozy.local", "example.com", "127.0.0.1"},
 			},
 		},
 	}
@@ -7254,6 +7382,31 @@ func TestSharedDriveEffectiveAccessOnTrashRoutes(t *testing.T) {
 			WithHeader("Authorization", "Bearer "+env.daveToken).
 			Expect().Status(403)
 	})
+
+	t.Run("RestoreOrDestroyFromAnotherSharingDenied", func(t *testing.T) {
+		// Dave is found in another sharing by his email, which is not
+		// verified, but the token of D1 gives no access to it.
+		otherRootID := createRootDirectory(t, eA, "Other sharing with trash", env.acmeToken)
+		otherFileID := createFile(t, eA, otherRootID, "other.txt", env.acmeToken)
+		other := createTestSharing(t, env.acme, otherRootID, true)
+		other.Members[1].Email = "dave@example.net"
+		require.NoError(t, couchdb.UpdateDoc(env.acme, other))
+		eA.DELETE("/files/"+otherFileID).
+			WithHeader("Authorization", "Bearer "+env.acmeToken).
+			Expect().Status(200)
+
+		eD.POST("/sharings/drives/"+d1ID+"/trash/"+otherFileID).
+			WithHeader("Authorization", "Bearer "+env.daveToken).
+			Expect().Status(403)
+		eD.DELETE("/sharings/drives/"+d1ID+"/trash/"+otherFileID).
+			WithHeader("Authorization", "Bearer "+env.daveToken).
+			Expect().Status(403)
+		eA.GET("/files/"+otherFileID).
+			WithHeader("Authorization", "Bearer "+env.acmeToken).
+			Expect().Status(200).
+			JSON(httpexpect.ContentOpts{MediaType: jsonAPIContentType}).
+			Object().Path("$.data.attributes.trashed").Boolean().IsTrue()
+	})
 }
 
 func TestSharedDrivePermanentDeleteViaPatch(t *testing.T) {
@@ -7714,5 +7867,147 @@ func TestSharedDriveOpenReadWriteByRecipient(t *testing.T) {
 		if codeType != "share-preview" {
 			t.Errorf("expected share-preview sharecode, got %s", codeType)
 		}
+	})
+}
+
+// TestSharedDriveItemLinks checks that the items served through a drive have
+// links that the member can use on their own instance.
+func TestSharedDriveItemLinks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+
+	env := setupSharedDrivesEnv(t)
+	eA, eB, _ := env.createClients(t)
+	prefix := "/sharings/drives/" + env.firstSharingID + "/"
+	photoID := createFileWithMime(t, eA, env.meetingsDirID, "photo.jpg", env.acmeToken, "image/jpeg")
+
+	getData := func(e *httpexpect.Expect, token, path string) *httpexpect.Object {
+		return e.GET(path).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200).
+			JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object().Value("data").Object()
+	}
+
+	t.Run("a file", func(t *testing.T) {
+		data := getData(eB, env.bettyToken, prefix+photoID)
+		data.Path("$.links.self").String().IsEqual(prefix + photoID)
+		for _, format := range []string{"tiny", "small", "medium", "large"} {
+			data.Path("$.links." + format).String().HasPrefix(prefix + photoID + "/thumbnails/")
+		}
+		data.Path("$.relationships.parent.links.related").String().IsEqual(prefix + env.meetingsDirID)
+		data.Path("$.relationships.referenced_by.links.self").String().
+			IsEqual(prefix + photoID + "/relationships/references")
+	})
+
+	t.Run("a folder and its contents", func(t *testing.T) {
+		obj := eB.GET(prefix+env.meetingsDirID).
+			WithHeader("Authorization", "Bearer "+env.bettyToken).
+			Expect().Status(200).
+			JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object()
+		data := obj.Value("data").Object()
+		data.Path("$.links.self").String().IsEqual(prefix + env.meetingsDirID)
+		data.Path("$.relationships.parent.links.self").String().IsEqual(prefix + env.firstRootDirID)
+		data.Path("$.relationships.contents.links.self").String().
+			IsEqual(prefix + env.meetingsDirID + "/relationships/contents")
+		data.Path("$.relationships.not_synchronized_on.links.self").String().
+			IsEqual(prefix + env.meetingsDirID + "/relationships/not_synchronized_on")
+		data.Path("$.relationships.referenced_by.links.self").String().
+			IsEqual(prefix + env.meetingsDirID + "/relationships/references")
+
+		included := obj.Value("included").Array()
+		included.Length().IsEqual(2)
+		for _, item := range included.Iter() {
+			id := item.Object().Value("id").String().Raw()
+			item.Object().Path("$.links.self").String().IsEqual(prefix + id)
+		}
+	})
+
+	// The parent of the root of a drive is outside the drive.
+	t.Run("the root has no parent link for a member", func(t *testing.T) {
+		data := getData(eB, env.bettyToken, prefix+env.firstRootDirID)
+		parent := data.Path("$.relationships.parent").Object()
+		parent.NotContainsKey("links")
+		parent.Path("$.data.id").String().IsEqual(consts.RootDirID)
+	})
+
+	t.Run("the root has a parent link for the owner", func(t *testing.T) {
+		data := getData(eA, env.acmeToken, prefix+env.firstRootDirID)
+		data.Path("$.relationships.parent.links.self").String().IsEqual(prefix + consts.RootDirID)
+	})
+
+	t.Run("the root file of a file-root drive", func(t *testing.T) {
+		rootFileID := createFile(t, eA, "", "root-document.txt", env.acmeToken)
+		sharingID, _ := createFileRootSharedDrive(
+			t,
+			env.acme,
+			env.acmeToken,
+			env.tsA.URL,
+			rootFileID,
+			"File-root links drive",
+			[]RecipientInfo{{Name: "Betty", Email: "betty@example.net", ReadOnly: false}},
+		)
+		acceptSharedDriveForBetty(t, env.acme, env.betty, env.tsA.URL, env.tsB.URL, sharingID)
+		filePrefix := "/sharings/drives/" + sharingID + "/"
+
+		member := getData(eB, env.bettyToken, filePrefix+rootFileID)
+		member.Path("$.links.self").String().IsEqual(filePrefix + rootFileID)
+		parent := member.Path("$.relationships.parent").Object()
+		parent.NotContainsKey("links")
+		parent.Path("$.data.id").String().IsEqual(consts.RootDirID)
+
+		owner := getData(eA, env.acmeToken, filePrefix+rootFileID)
+		owner.Path("$.relationships.parent.links.related").String().IsEqual(filePrefix + consts.RootDirID)
+	})
+}
+
+// TestSharedDriveThumbnailRoute checks that the thumbnail link of a drive item
+// works with its secret alone: a plain image request carries no token.
+func TestSharedDriveThumbnailRoute(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+
+	env := setupSharedDrivesEnv(t)
+	acceptSharedDrive(t, env.acme, env.dave, "Dave", env.tsA.URL, env.tsD.URL, env.firstSharingID)
+	eA, eB, eD := env.createClients(t)
+	prefix := "/sharings/drives/" + env.firstSharingID + "/"
+	photoID := createFileWithMime(t, eA, env.meetingsDirID, "photo.jpg", env.acmeToken, "image/jpeg")
+
+	smallLink := func(e *httpexpect.Expect, token string) string {
+		return e.GET(prefix+photoID).
+			WithHeader("Authorization", "Bearer "+token).
+			Expect().Status(200).
+			JSON(httpexpect.ContentOpts{MediaType: "application/vnd.api+json"}).
+			Object().Path("$.data.links.small").String().NotEmpty().Raw()
+	}
+
+	// The thumbnail may not be generated yet, and the placeholder is then
+	// served with a 404: both tell that the secret was accepted.
+	expectImage := func(t *testing.T, e *httpexpect.Expect, link string) {
+		res := e.GET(link).Expect()
+		assert.Contains(t, []int{http.StatusOK, http.StatusNotFound}, res.Raw().StatusCode)
+		contentType := res.Header("Content-Type").Raw()
+		assert.True(t, strings.HasPrefix(contentType, "image/"), contentType)
+	}
+
+	t.Run("a member loads a thumbnail without a token", func(t *testing.T) {
+		expectImage(t, eB, smallLink(eB, env.bettyToken))
+	})
+
+	t.Run("a read-only member loads a thumbnail without a token", func(t *testing.T) {
+		expectImage(t, eD, smallLink(eD, env.daveToken))
+	})
+
+	t.Run("a wrong secret is refused", func(t *testing.T) {
+		eB.GET(prefix + photoID + "/thumbnails/wrong-secret/small").
+			Expect().Status(http.StatusBadRequest)
+	})
+
+	t.Run("the secret of another file is refused", func(t *testing.T) {
+		link := strings.Replace(smallLink(eB, env.bettyToken), prefix+photoID, prefix+env.checklistID, 1)
+		eB.GET(link).Expect().Status(http.StatusBadRequest)
 	})
 }

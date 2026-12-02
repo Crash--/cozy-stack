@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -13,12 +14,15 @@ import (
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/instance/lifecycle"
 	"github.com/cozy/cozy-stack/model/oauth"
+	"github.com/cozy/cozy-stack/model/permission"
 	"github.com/cozy/cozy-stack/model/session"
 	csettings "github.com/cozy/cozy-stack/model/settings"
 	cscommon "github.com/cozy/cozy-stack/model/settings/common"
+	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
+	"github.com/cozy/cozy-stack/pkg/limits"
 	"github.com/cozy/cozy-stack/pkg/prefixer"
 	"github.com/cozy/cozy-stack/pkg/rabbitmq"
 	"github.com/cozy/cozy-stack/tests/testutils"
@@ -30,6 +34,7 @@ import (
 	"github.com/gavv/httpexpect/v2"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	_ "github.com/cozy/cozy-stack/worker/mails"
@@ -291,6 +296,100 @@ func TestSettings(t *testing.T) {
 			Expect().Status(200)
 	})
 
+	put := func(t *testing.T, attrs, tok string) *httpexpect.Response {
+		e := testutils.CreateTestClient(t, tsURL)
+		doc, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		return e.PUT("/settings/instance").
+			WithCookie(sessCookie, "connected").
+			WithHeader("Content-Type", "application/vnd.api+json").
+			WithHeader("Accept", "application/vnd.api+json").
+			WithHeader("Authorization", "Bearer "+tok).
+			WithBytes([]byte(fmt.Sprintf(`{"data": {"type": "io.cozy.settings",
+				"id": "io.cozy.settings.instance", "meta": {"rev": %q},
+				"attributes": {%s}}}`, doc.Rev(), attrs))).
+			Expect()
+	}
+
+	t.Run("PatchWithValuesTheStackCannotUse", func(t *testing.T) {
+		cliToken, err := testInstance.MakeJWT(consts.CLIAudience, "CLI", consts.Settings, "", time.Now())
+		require.NoError(t, err)
+
+		before, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		for attrs, tok := range map[string]string{
+			`"locale": "xx"`:       token,
+			`"tz": "Mars/Olympus"`: token,
+			`"tz": 1`:              token,
+			`"tz": ""`:             token,
+			`"tz": "Local"`:        token,
+			`"tz": {"name": "x"}`:  token,
+			`"locale": 1`:          token,
+			// The CLI does not load the stored settings before the check.
+			`"tz": "Mars/Phobos"`:  cliToken,
+			`"context": "no-such"`: cliToken,
+			`"context": 1`:         cliToken,
+		} {
+			put(t, attrs, tok).Status(400)
+		}
+		after, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		assert.Equal(t, before.Rev(), after.Rev())
+
+		// A zone stored before this check is still accepted when sent back
+		// unchanged with another edit.
+		for _, legacy := range []interface{}{"Mars/Olympus", 1} {
+			stored, err := testInstance.SettingsDocument()
+			require.NoError(t, err)
+			stored.M["tz"] = legacy
+			require.NoError(t, couchdb.UpdateDoc(testInstance, stored))
+			put(t, fmt.Sprintf(`"tz": %#v, "public_name": "Legacy TZ"`, legacy), token).Status(200)
+			put(t, fmt.Sprintf(`"tz": %#v, "public_name": "Legacy TZ"`, legacy), cliToken).Status(200)
+		}
+		// The CLI replaces the whole document: put back what it dropped.
+		replaced, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		before.SetRev(replaced.Rev())
+		require.NoError(t, couchdb.UpdateDoc(testInstance, before))
+		put(t, fmt.Sprintf(`"tz": %q`, before.M["tz"]), token).Status(200)
+
+		// Once the zone is unset, an empty one is not taken for the stored one.
+		unset, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		delete(unset.M, "tz")
+		require.NoError(t, couchdb.UpdateDoc(testInstance, unset))
+		put(t, `"tz": ""`, token).Status(400)
+		put(t, fmt.Sprintf(`"tz": %q`, before.M["tz"]), token).Status(200)
+	})
+
+	t.Run("PatchWithValuesTheStackAccepts", func(t *testing.T) {
+		cliToken, err := testInstance.MakeJWT(consts.CLIAudience, "CLI", consts.Settings, "", time.Now())
+		require.NoError(t, err)
+		before, err := testInstance.SettingsDocument()
+		require.NoError(t, err)
+		locale, registries := testInstance.Locale, conf.Registries
+		conf.Contexts["in-contexts"] = map[string]interface{}{}
+		conf.Registries = map[string][]*url.URL{"in-registries": nil}
+		t.Cleanup(func() {
+			delete(conf.Contexts, "in-contexts")
+			conf.Registries = registries
+			require.NoError(t, lifecycle.Patch(testInstance, &lifecycle.Options{Locale: locale, ContextName: "test-context"}))
+			after, err := testInstance.SettingsDocument()
+			require.NoError(t, err)
+			before.SetRev(after.Rev())
+			require.NoError(t, couchdb.UpdateDoc(testInstance, before))
+		})
+
+		for _, locale := range []string{"ru", "vi"} { // offered by the Settings app
+			put(t, fmt.Sprintf(`"locale": %q`, locale), token).Status(200)
+			assert.Equal(t, locale, testInstance.Locale)
+		}
+		for _, name := range []string{"in-contexts", "in-registries"} {
+			put(t, fmt.Sprintf(`"context": %q`, name), cliToken).Status(200)
+			assert.Equal(t, name, testInstance.ContextName)
+		}
+	})
+
 	t.Run("PatchWithBadRev", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, tsURL)
 
@@ -479,31 +578,57 @@ func TestSettings(t *testing.T) {
 	t.Run("UpdatePassphraseWithForce", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, tsURL)
 
-		e.PUT("/settings/passphrase").
-			WithCookie(sessCookie, "connected").
-			WithHeader("Authorization", "Bearer "+token).
-			WithHeader("Content-Type", "application/json").
-			WithBytes([]byte(`{
+		for _, slug := range []string{consts.PassSlug, consts.HomeSlug} {
+			_, err := permission.CreateWebappSet(testInstance, slug, permission.Set{
+				{Type: consts.Settings, Verbs: permission.Verbs(permission.GET, permission.PUT)},
+			}, "1.0.0")
+			require.NoError(t, err)
+		}
+		// The tokens must be built again after a force.
+		appToken := func(slug string) string { return testInstance.BuildAppToken(slug, "") }
+		force := func(token string) *httpexpect.Response {
+			return e.PUT("/settings/passphrase").
+				WithCookie(sessCookie, "connected").
+				WithHeader("Authorization", "Bearer "+token).
+				WithHeader("Content-Type", "application/json").
+				WithBytes([]byte(`{
         "new_passphrase": "MyPassphrase",
         "iterations":     50000,
         "force":          true
       }`)).
-			Expect().Status(400)
+				Expect()
+		}
 
-		passwordDefined := false
-		testInstance.PasswordDefined = &passwordDefined
+		notDefined := false
 
-		e.PUT("/settings/passphrase").
-			WithCookie(sessCookie, "connected").
-			WithQuery("Force", true).
-			WithHeader("Authorization", "Bearer "+token).
-			WithHeader("Content-Type", "application/json").
-			WithBytes([]byte(`{
-        "new_passphrase": "MyPassphrase",
-        "iterations":     50000,
-        "force":          true
-      }`)).
-			Expect().Status(204)
+		force(appToken(consts.PassSlug)).Status(400)
+
+		testInstance.PasswordDefined = &notDefined
+		force(token).Status(403)
+		force(appToken(consts.HomeSlug)).Status(403)
+		require.False(t, *testInstance.PasswordDefined)
+		force(appToken(consts.PassSlug)).Status(204)
+
+		// An older instance
+		testInstance.PasswordDefined = nil
+		testInstance.MagicLink = true
+		t.Cleanup(func() { testInstance.MagicLink = false })
+		force(appToken(consts.HomeSlug)).Status(403)
+		require.Nil(t, testInstance.PasswordDefined)
+		force(appToken(consts.PassSlug)).Status(204)
+
+		testInstance.PasswordDefined = &notDefined
+		flagship, flagshipToken := setup.GetTestClient(scope)
+		force(flagshipToken).Status(403)
+		oauthClient, err := oauth.FindClient(testInstance, flagship.ClientID)
+		require.NoError(t, err)
+		require.NoError(t, oauthClient.SetFlagship(testInstance))
+		force(flagshipToken).Status(204)
+		require.Nil(t, oauthClient.Delete(testInstance))
+
+		cliToken, err := testInstance.MakeJWT(consts.CLIAudience, "CLI", consts.Settings, "", time.Now())
+		require.NoError(t, err)
+		force(cliToken).Status(204)
 	})
 
 	t.Run("CheckPassphrase", func(t *testing.T) {
@@ -577,6 +702,47 @@ func TestSettings(t *testing.T) {
 		assert.Equal(t, "my updated hint", setting.PassphraseHint)
 	})
 
+	t.Run("HintsAndEmailsWhenLoginBlocked", func(t *testing.T) {
+		old := limits.GetMaximumLimit(limits.AuthType)
+		limits.SetMaximumLimit(limits.AuthType, 1)
+		limiter := config.GetRateLimiter()
+		limiter.ResetCounter(testInstance, limits.AuthType)
+		t.Cleanup(func() {
+			limits.SetMaximumLimit(limits.AuthType, old)
+			limiter.ResetCounter(testInstance, limits.AuthType)
+			config.GetConfig().CacheStorage.Clear("login-blocked:" + testInstance.Domain)
+		})
+		e := testutils.CreateTestClient(t, tsURL)
+		hint := func(hint string) *httpexpect.Response {
+			return e.PUT("/settings/hint").
+				WithCookie(sessCookie, "connected").
+				WithHeader("Authorization", "Bearer "+token).
+				WithHeader("Content-Type", "application/json").
+				WithBytes([]byte(`{"hint": "` + hint + `"}`)).
+				Expect()
+		}
+		// Each hint is compared to the passphrase.
+		hint("first guess").Status(204)
+		hint("my updated hint").Status(204)
+		require.True(t, testInstance.IsLoginBlocked())
+		hint("third guess").Status(422)
+		setting, err := settings.Get(testInstance)
+		require.NoError(t, err)
+		assert.Equal(t, "my updated hint", setting.PassphraseHint)
+
+		for _, cause := range []error{instance.ErrInvalidPassphrase, instance.ErrLoginBlocked} {
+			svc.On("StartEmailUpdate", testInstance, mock.Anything).
+				Return(fmt.Errorf("failed to check passphrase: %w", cause)).Once()
+			e.POST("/settings/email").
+				WithCookie(sessCookie, "connected").
+				WithHeader("Authorization", "Bearer "+token).
+				WithHeader("Content-Type", "application/json").
+				WithBytes([]byte(`{"passphrase": "MyPassphrase", "email": "new@example.com"}`)).
+				Expect().Status(400).
+				Body().Contains(cause.Error())
+		}
+	})
+
 	t.Run("GetPassphraseParameters", func(t *testing.T) {
 		e := testutils.CreateTestClient(t, tsURL)
 
@@ -621,6 +787,63 @@ func TestSettings(t *testing.T) {
 		attrs.HasValue("can_auth_with_password", true)
 		attrs.HasValue("can_auth_with_magic_links", false)
 		attrs.HasValue("can_auth_with_oidc", false)
+		attrs.HasValue("resumable_uploads", true)
+	})
+
+	t.Run("GetInstanceWithShareCode", func(t *testing.T) {
+		e := testutils.CreateTestClient(t, tsURL)
+
+		link, err := testInstance.CreateShareCode("link", "")
+		require.NoError(t, err)
+		rules := permission.Set{{Type: consts.Files, Verbs: permission.Verbs(permission.GET), Values: []string{"some-file"}}}
+		_, err = permission.CreateShareSet(testInstance, nil, "", map[string]string{"link": link}, nil,
+			permission.Permission{Permissions: rules}, nil, true)
+		require.NoError(t, err)
+
+		member := sharing.Member{Status: sharing.MemberStatusReady, Email: "bob@example.net", Instance: "https://bob.example.net"}
+		s := &sharing.Sharing{
+			Active:  true,
+			Owner:   true,
+			Rules:   []sharing.Rule{{Title: "dir", DocType: consts.Files, Values: []string{"some-dir"}}},
+			Members: []sharing.Member{{Status: sharing.MemberStatusOwner}, member},
+		}
+		require.NoError(t, couchdb.CreateDoc(testInstance, s))
+		preview, err := s.CreatePreviewPermissions(testInstance)
+		require.NoError(t, err)
+		interact, err := s.GetInteractCode(testInstance, &s.Members[1], 1)
+		require.NoError(t, err)
+		client, err := sharing.CreateOAuthClient(testInstance, &member)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			creds := &sharing.Credentials{InboundClientID: client.ClientID}
+			require.NoError(t, sharing.DeleteOAuthClient(testInstance, &member, creds))
+		})
+		access, err := sharing.CreateAccessToken(testInstance, client, s.SID, permission.ALL)
+		require.NoError(t, err)
+		// The member can change the kind of their client.
+		stored, err := oauth.FindClient(testInstance, client.ClientID)
+		require.NoError(t, err)
+		stored.ClientKind = ""
+		stored.ClientID = ""
+		require.NoError(t, couchdb.UpdateDoc(testInstance, stored))
+
+		for name, token := range map[string]string{
+			"link":     link,
+			"preview":  preview.Codes["bob@example.net"],
+			"interact": interact,
+			"member":   access.AccessToken,
+		} {
+			require.NotEmpty(t, token, name)
+			e.GET("/settings/instance").
+				WithHeader("Authorization", "Bearer "+token).
+				Expect().Status(403)
+			// The public pages still need the configuration.
+			for _, route := range []string{"capabilities", "context", "flags"} {
+				e.GET("/settings/"+route).
+					WithHeader("Authorization", "Bearer "+token).
+					Expect().Status(200)
+			}
+		}
 	})
 
 	t.Run("GetInstance", func(t *testing.T) {
@@ -638,7 +861,24 @@ func TestSettings(t *testing.T) {
 			Expect().Status(200)
 
 		testInstance.RegisterToken = []byte{}
-		svc.On("GetLegalNoticeUrl", testInstance).Return("https://testmanager.cozycloud.cc/tos/12345.pdf", nil).Once()
+		svc.On("GetLegalNoticeUrl", testInstance).Return("https://testmanager.cozycloud.cc/tos/12345.pdf", nil).Times(4)
+
+		rules := permission.Set{{Type: consts.Files, Verbs: permission.Verbs(permission.GET)}}
+		_, err := permission.CreateWebappSet(testInstance, "some-app", rules, "1.0.0")
+		require.NoError(t, err)
+		_, err = permission.CreateKonnectorSet(testInstance, "some-konnector", rules, "1.0.0")
+		require.NoError(t, err)
+		for audience, subject := range map[string]string{
+			consts.AppAudience:       "some-app",
+			consts.KonnectorAudience: "some-konnector",
+			consts.CLIAudience:       "CLI",
+		} {
+			tok, err := testInstance.MakeJWT(audience, subject, consts.Files, "", time.Now())
+			require.NoError(t, err)
+			e.GET("/settings/instance").
+				WithHeader("Authorization", "Bearer "+tok).
+				Expect().Status(200)
+		}
 
 		obj := e.GET("/settings/instance").
 			WithCookie(sessCookie, "connected").

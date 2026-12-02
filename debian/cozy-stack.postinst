@@ -2,6 +2,56 @@
 set -e
 . /usr/share/debconf/confmodule
 
+random_password() {
+	PASSWORD="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+	if [ ${#PASSWORD} -lt 32 ]; then
+		echo "Unable to generate a password" >&2
+		exit 1
+	fi
+	printf "%s" "${PASSWORD}"
+}
+
+# escape a value for a JSON string, or for a string of a curl config
+escape() {
+	printf "%s" "$1" | sed -e 's/[\\"]/\\&/g'
+}
+
+# couch_admin METHOD [BODY] calls couchdb about the cozy user, and prints the
+# status of the response. The passwords are sent on stdin, to not be in the list
+# of processes.
+couch_admin() {
+	{
+		printf 'user = "%s"\n' "$(escape "${ENCODED_COUCH_ADMIN_USER}:${COUCH_ADMIN_PASS}")"
+		[ -z "$2" ] || printf 'data = "%s"\n' "$(escape "$2")"
+	} | curl -s -o /dev/null -w '%{http_code}' -X "$1" -K - "${COUCH_ADDRESS}/_node/${COUCH_NODE}/_config/admins/${COUCH_USER}" || true
+}
+
+create_couch_user() {
+	[ "$(couch_admin PUT "\"$(escape "${COUCH_PASS}")\"")" = 200 ]
+}
+
+write_local_config() {
+	if [ -f /etc/cozy/cozy.yml.local ] || [ -z "${COUCH_PASS}" ]; then
+		return
+	fi
+	(
+		umask 077
+		cat > /etc/cozy/cozy.yml.local.tmp <<-EOF
+			host: ${ADDRESS}
+			port: ${PORT}
+
+			admin:
+			  host: ${ADMIN_ADDRESS}
+			  port: ${ADMIN_PORT}
+
+			couchdb:
+			  url: http://${COUCH_USER}:${COUCH_PASS}@${COUCH_ADDRESS}/
+		EOF
+	)
+	chown cozy-stack: /etc/cozy/cozy.yml.local.tmp
+	mv /etc/cozy/cozy.yml.local.tmp /etc/cozy/cozy.yml.local
+}
+
 case $1 in
 configure)
 	db_get cozy-stack/couchdb/address && COUCH_ADDRESS="${RET}"
@@ -11,7 +61,6 @@ configure)
 	db_get cozy-stack/port && PORT="${RET}"
 	db_get cozy-stack/admin/address && ADMIN_ADDRESS="${RET}"
 	db_get cozy-stack/admin/port && ADMIN_PORT="${RET}"
-	COUCH_URL="http://${COUCH_USER}:${COUCH_PASS}@${COUCH_ADDRESS}/"
 
 	if [ -z "$2" ]; then
 		getent group cozy >/dev/null 2>&1 || \
@@ -28,25 +77,44 @@ configure)
 		db_get cozy-stack/couchdb/admin/user && COUCH_ADMIN_USER="${RET}"
 		db_get cozy-stack/couchdb/admin/password && COUCH_ADMIN_PASS="${RET}"
 		ENCODED_COUCH_ADMIN_USER=$(echo "${COUCH_ADMIN_USER}" | sed -e 's/:/%3A/g')
-		curl -fsX PUT -u "${ENCODED_COUCH_ADMIN_USER}:${COUCH_ADMIN_PASS}" "${COUCH_ADDRESS}/_node/${COUCH_NODE}/_config/admins/${COUCH_USER}" -d "\"${COUCH_PASS}\"" >/dev/null || \
-		(
-			echo "=====================" >&2
-			echo "Unable to create cozy user in couchdb" >&2
-			echo "Check that you provided the correct couchdb admin user, password and address" >&2
-			echo "You can try again by purging and reinstalling the cozy-stack package" >&2
-			echo "apt-get purge cozy-stack; apt-get install cozy-stack" >&2
-			echo "=====================" >&2
-		)
 
-		if [ ! -f /etc/cozy/cozy-admin-passphrase ]; then
-			db_get cozy-stack/cozy/password && COZY_PASS="${RET}"
-			COZY_ADMIN_PASSPHRASE="${COZY_PASS}" cozy-stack -c /dev/null config passwd /etc/cozy/cozy-admin-passphrase
-			printf "%s" "${COZY_PASS}" > /etc/cozy/.cozy-admin-passphrase
-			chmod u=rw,og= /etc/cozy/.cozy-admin-passphrase
-		fi
+		case "${COUCH_PASS}" in
+		""|cozy)
+			# No answer, as in a non-interactive install, must not give a known
+			# password. debconf can have kept the old default, cozy.
+			if [ -f /etc/cozy/cozy.yml.local ]; then
+				echo "/etc/cozy/cozy.yml.local is kept, and the CouchDB user is not changed" >&2
+			else
+				if [ "$(couch_admin GET)" != 404 ]; then
+					echo "The user ${COUCH_USER} already exists in couchdb, or couchdb did not answer." >&2
+					echo "To use this user, preseed its password in cozy-stack/couchdb/cozy/password" >&2
+					echo "and password_again. The old default, cozy, must be changed first." >&2
+					exit 1
+				fi
+				COUCH_PASS="$(random_password)"
+				if ! create_couch_user; then
+					echo "Unable to create the user ${COUCH_USER} in couchdb" >&2
+					exit 1
+				fi
+				write_local_config
+				echo "A CouchDB password was generated for ${COUCH_USER}, see /etc/cozy/cozy.yml.local" >&2
+			fi
+			;;
+		*)
+			create_couch_user || \
+			(
+				echo "=====================" >&2
+				echo "Unable to create cozy user in couchdb" >&2
+				echo "Check that you provided the correct couchdb admin user, password and address" >&2
+				echo "You can try again by purging and reinstalling the cozy-stack package" >&2
+				echo "apt-get purge cozy-stack; apt-get install cozy-stack" >&2
+				echo "=====================" >&2
+			)
+			write_local_config
+			;;
+		esac
 
 		chown cozy-stack: /etc/cozy/cozy.yml
-		chown cozy-stack: /etc/cozy/cozy-admin-passphrase
 		chown -R cozy-stack: /usr/share/cozy
 
 		install -o cozy-stack -g cozy -m u=rwX,g=rwX,o= -d /var/lib/cozy
@@ -60,29 +128,34 @@ configure)
 			db_input critical cozy-stack/admin/passphrase
 			db_go
 			db_get cozy-stack/admin/passphrase && COZY_PASS="${RET}"
-			echo "${COZY_PASS}" > /etc/cozy/.cozy-admin-passphrase
+			( umask 077; echo "${COZY_PASS}" > /etc/cozy/.cozy-admin-passphrase )
 			chmod u=rw,og= /etc/cozy/.cozy-admin-passphrase
 		fi
+
+		write_local_config
 
 		if dpkg --compare-versions "${2}" lt 2:1.2.0-1; then
 			/usr/share/cozy/uninstall-onboarding.sh
 		fi
 	fi
 
-	if [ ! -f /etc/cozy/cozy.yml.local ]; then
-		cat > /etc/cozy/cozy.yml.local <<-EOF
-			host: ${ADDRESS}
-			port: ${PORT}
+	# A new install, or the default passphrase of the previous versions
+	if [ ! -f /etc/cozy/cozy-admin-passphrase ] || [ ! -f /etc/cozy/.cozy-admin-passphrase ] || grep -qsx admin /etc/cozy/.cozy-admin-passphrase; then
+		db_get cozy-stack/cozy/password && COZY_PASS="${RET}"
+		if [ -z "${COZY_PASS}" ] || [ "${COZY_PASS}" = admin ]; then
+			COZY_PASS="$(random_password)"
+			echo "An admin passphrase was generated, see /etc/cozy/.cozy-admin-passphrase" >&2
+		fi
+		# The hash first: if it fails, the next try still finds the old passphrase
+		COZY_ADMIN_PASSPHRASE="${COZY_PASS}" cozy-stack -c /dev/null config passwd /etc/cozy/cozy-admin-passphrase
+		chown cozy-stack: /etc/cozy/cozy-admin-passphrase
+		( umask 077; printf "%s" "${COZY_PASS}" > /etc/cozy/.cozy-admin-passphrase )
+		chmod u=rw,og= /etc/cozy/.cozy-admin-passphrase
+	fi
 
-			admin:
-			  host: ${ADMIN_ADDRESS}
-			  port: ${ADMIN_PORT}
-
-			couchdb:
-			  url: ${COUCH_URL}
-		EOF
-		chown cozy-stack: /etc/cozy/cozy.yml.local
-		chmod u=rw,og= /etc/cozy/cozy.yml.local
+	# The CouchDB password of the previous versions
+	if grep -Eqs 'http://[^:@]*:cozy@' /etc/cozy/cozy.yml.local; then
+		echo "WARNING: the CouchDB password of cozy is still the old default, please change it" >&2
 	fi
 
 	if [ ! -f /etc/cozy/vault.enc ] || [ ! -f /etc/cozy/vault.dec ]; then

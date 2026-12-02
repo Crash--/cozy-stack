@@ -307,6 +307,12 @@ func DeleteOAuthClient(inst *instance.Instance, m *Member, cred *Credentials) er
 	if clientID == "" {
 		return nil
 	}
+	// The same lock as for a refresh of the token, which updates the client
+	unlock, err := oauth.LockClient(inst, clientID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	client, err := oauth.FindClient(inst, clientID)
 	if err != nil {
 		if couchdb.IsNotFoundError(err) {
@@ -420,21 +426,33 @@ func (s *Sharing) lockAcceptance(inst *instance.Instance) (func(), error) {
 	return mu.Unlock, nil
 }
 
+// Accept sends the answer to the owner, unless the sharing is already active.
+func (s *Sharing) Accept(inst *instance.Instance, state string) error {
+	unlock, err := s.lockAcceptance(inst)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	return s.sendAnswerIfInactive(inst, state)
+}
+
 // sendAnswerIfInactive sends the answer unless the sharing is already active.
 // It must be called under lockAcceptance.
 func (s *Sharing) sendAnswerIfInactive(inst *instance.Instance, state string) error {
 	if s.Active {
 		return nil
 	}
-	if err := s.SendAnswer(inst, state); err != nil && !errors.Is(err, ErrAlreadyAccepted) {
+	if err := s.sendAnswer(inst, state); err != nil && !errors.Is(err, ErrAlreadyAccepted) {
 		return err
 	}
 	return nil
 }
 
-// SendAnswer says to the sharer's Cozy that the sharing has been accepted, and
-// materialize that by an exchange of credentials.
-func (s *Sharing) SendAnswer(inst *instance.Instance, state string) error {
+// sendAnswer says to the sharer's Cozy that the sharing has been accepted, and
+// materialize that by an exchange of credentials. It must be called under
+// lockAcceptance.
+func (s *Sharing) sendAnswer(inst *instance.Instance, state string) error {
 	if s.Owner || len(s.Members) < 2 || len(s.Credentials) != 1 {
 		return ErrInvalidSharing
 	}
@@ -513,7 +531,7 @@ func (s *Sharing) SendAnswer(inst *instance.Instance, state string) error {
 	}
 
 	var creds Credentials
-	if _, err = jsonapi.Bind(res.Body, &creds); err != nil {
+	if _, err = jsonapi.BindResponse(res.Body, &creds); err != nil {
 		return ErrRequestFailed
 	}
 	s.Credentials[0].XorKey = creds.XorKey
@@ -576,8 +594,8 @@ func markSenderContactTrusted(inst *instance.Instance, sender *Member) {
 		}
 	}
 
-	if c != nil && !c.IsTrusted() {
-		if err := c.MarkAsTrusted(inst); err != nil {
+	if c != nil && !c.TrustsInstance(sender.Instance) {
+		if err := c.MarkAsTrusted(inst, sender.Instance); err != nil {
 			inst.Logger().WithNamespace("sharing").
 				Warnf("Could not mark contact as trusted: %s", err)
 		} else {
@@ -585,6 +603,24 @@ func markSenderContactTrusted(inst *instance.Instance, sender *Member) {
 				Infof("Marked contact %s as trusted after accepting sharing", sender.Email)
 		}
 	}
+}
+
+// checkIssuedByMember checks that the credentials of an answer come from the
+// known instance of the member: this instance must accept to refresh their
+// token.
+func (s *Sharing) checkIssuedByMember(m *Member, creds *APICredentials) error {
+	token, err := m.refreshToken(creds.Client, creds.AccessToken)
+	var refused *auth.Error
+	if errors.As(err, &refused) && refused.Value != "" {
+		return ErrAlreadyAccepted
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRequestFailed, err)
+	}
+	if token.Scope != consts.Sharings+":"+permission.ALL.String()+":"+s.SID {
+		return ErrAlreadyAccepted
+	}
+	return nil
 }
 
 // ProcessAnswer takes somes credentials and update the sharing with those.
@@ -600,6 +636,13 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 	}
 	for i, c := range s.Credentials {
 		if c.State == creds.State {
+			// The member can answer again if they have lost our response. But
+			// the state is sent by mail: someone else must not take their place.
+			if c.Client != nil {
+				if err := s.checkIssuedByMember(&s.Members[i+1], creds); err != nil {
+					return nil, err
+				}
+			}
 			// Stage member changes on a local copy and only write them back
 			// once OAuth client + access token are minted, so a failure mid-way
 			// leaves the sharing untouched instead of partially mutated.
@@ -632,6 +675,11 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 			}
 			ac.Credentials.AccessToken = token
 
+			// A revocation deletes only the last client of the member
+			if err := DeleteOAuthClient(inst, &member, &c); err != nil {
+				return nil, err
+			}
+
 			s.Members[i+1] = member
 			s.Credentials[i].Client = creds.Client
 			s.Credentials[i].AccessToken = creds.AccessToken
@@ -649,11 +697,9 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 
 			s.Active = true
 			if err := updateSharingWithConflictRetry(inst, s, 1, func(latest *Sharing) bool {
-				if latest.Members[i+1].Status == MemberStatusReady &&
-					latest.Credentials[i].Client != nil &&
-					latest.Credentials[i].AccessToken != nil {
-					ac.Credentials.Client = latest.Credentials[i].Client
-					ac.Credentials.AccessToken = latest.Credentials[i].AccessToken
+				// Another answer, or a revocation, has been saved meanwhile
+				if latest.Credentials[i].State != c.State ||
+					latest.Credentials[i].InboundClientID != c.InboundClientID {
 					return true
 				}
 				latest.Members[i+1] = s.Members[i+1]
@@ -662,6 +708,14 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 				return false
 			}); err != nil {
 				return nil, err
+			}
+			if s.Credentials[i].InboundClientID != cli.ClientID {
+				refused := &Credentials{InboundClientID: cli.ClientID}
+				if err := DeleteOAuthClient(inst, &member, refused); err != nil {
+					inst.Logger().WithNamespace("sharing").
+						Warnf("Cannot delete the client of a refused answer: %s", err)
+				}
+				return nil, ErrAlreadyAccepted
 			}
 			if creds.Bitwarden != nil {
 				if err := s.SaveBitwarden(inst, &s.Members[i+1], creds.Bitwarden); err != nil {
@@ -679,16 +733,18 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 // instance to a new URL and the other members of the sharing are informed of
 // the new URL.
 func (s *Sharing) ChangeOwnerAddress(inst *instance.Instance, params APIMoved) error {
+	oldInstance := s.Members[0].Instance
 	s.Members[0].Instance = params.NewInstance
 	s.Credentials[0].AccessToken.AccessToken = params.AccessToken
 	s.Credentials[0].AccessToken.RefreshToken = params.RefreshToken
-	updateContactAddress(inst, s.Members[0].Email, params.NewInstance)
+	updateContactAddress(inst, s.Members[0].Email, oldInstance, params.NewInstance)
 	return couchdb.UpdateDoc(inst, s)
 }
 
 // ChangeMemberAddress is used when a recipient of the sharing has moved their
 // instance to a new URL and the owner if informed of the new URL.
 func (s *Sharing) ChangeMemberAddress(inst *instance.Instance, m *Member, params APIMoved) error {
+	oldInstance := m.Instance
 	m.Instance = params.NewInstance
 	for i := range s.Members {
 		if i == 0 {
@@ -699,11 +755,11 @@ func (s *Sharing) ChangeMemberAddress(inst *instance.Instance, m *Member, params
 			s.Credentials[i-1].AccessToken.RefreshToken = params.RefreshToken
 		}
 	}
-	updateContactAddress(inst, m.Email, params.NewInstance)
+	updateContactAddress(inst, m.Email, oldInstance, params.NewInstance)
 	return couchdb.UpdateDoc(inst, s)
 }
 
-func updateContactAddress(inst *instance.Instance, email, newInstance string) {
+func updateContactAddress(inst *instance.Instance, email, oldInstance, newInstance string) {
 	if email == "" {
 		return
 	}
@@ -711,7 +767,7 @@ func updateContactAddress(inst *instance.Instance, email, newInstance string) {
 	if err != nil {
 		return
 	}
-	_ = c.ChangeCozyURL(inst, newInstance)
+	_ = c.ChangeCozyURL(inst, oldInstance, newInstance)
 }
 
 // RefreshToken is used after a failed request with a 4xx error code.
@@ -741,12 +797,24 @@ func RefreshToken(
 	opts *request.Options,
 	body []byte,
 ) (*http.Response, error) {
+	if oldInstance := m.Instance; oldInstance != "" {
+		defer func() {
+			// A 410 with no new address leaves the instance empty
+			if m.Instance != oldInstance && m.Instance != "" {
+				updateContactAddress(inst, m.Email, oldInstance, m.Instance)
+			}
+		}()
+	}
 	// Check if a redirect occurred (e.g., 302 redirect to new domain).
 	// When Go's http.Client follows a redirect to a different host, it strips
 	// the Authorization header for security. This causes 401 Unauthorized on
 	// the new domain. We detect this by comparing the final URL with the original.
 	// We only check on 401 to avoid false positives on other 4xx errors.
-	if res != nil && res.StatusCode == http.StatusUnauthorized {
+	// The owner of a drive never learns the address of a member from the
+	// answers of their Cozy: this address gives the rights of the member that
+	// has it in the other sharings, and the answers are not verified.
+	learn := !(s.Drive && s.Owner)
+	if learn && res != nil && res.StatusCode == http.StatusUnauthorized {
 		if res.Request != nil && res.Request.URL != nil {
 			finalHost := res.Request.URL.Host
 			if finalHost != "" && finalHost != opts.Domain {
@@ -761,7 +829,7 @@ func RefreshToken(
 		}
 	}
 
-	if err, ok := reqErr.(*request.Error); ok && err.Status == http.StatusText(http.StatusGone) {
+	if err, ok := reqErr.(*request.Error); learn && ok && err.Status == http.StatusText(http.StatusGone) {
 		tryUpdateMemberInstance(err, m, opts)
 	}
 

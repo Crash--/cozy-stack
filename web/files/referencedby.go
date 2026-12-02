@@ -5,6 +5,7 @@ import (
 
 	"github.com/cozy/cozy-stack/model/instance"
 	"github.com/cozy/cozy-stack/model/permission"
+	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/config/config"
 	"github.com/cozy/cozy-stack/pkg/consts"
@@ -49,6 +50,10 @@ func AddReferencedHandler(c echo.Context) error {
 
 	references, err := jsonapi.BindRelations(c.Request())
 	if err != nil {
+		return WrapVfsError(err)
+	}
+	// Only the stack puts the reference of a provisioned drive
+	if err := sharing.CheckProvisionedReferences(instance, nil, references...); err != nil {
 		return WrapVfsError(err)
 	}
 	if err := validateClientReferences(references...); err != nil {
@@ -103,13 +108,18 @@ func RemoveReferencedHandler(c echo.Context) error {
 		return WrapVfsError(err)
 	}
 
-	err = checkPerm(c, permission.DELETE, nil, file)
+	err = checkPerm(c, permission.DELETE, dir, file)
 	if err != nil {
 		return err
 	}
 
-	references, err := jsonapi.BindRelations(c.Request())
+	references, err := jsonapi.BindRelationsToRemove(c.Request())
 	if err != nil {
+		return WrapVfsError(err)
+	}
+
+	// The reference to its sharing locks the root of a provisioned drive
+	if err := sharing.CheckProvisionedReferences(instance, dir, references...); err != nil {
 		return WrapVfsError(err)
 	}
 

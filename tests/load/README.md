@@ -633,6 +633,55 @@ coordinator left behind, or while a listed k6 container cannot be inspected;
 stop that container first. Soaks never
 run on shared DEV; process kills and dependency outages stay isolated work.
 
+## Search load test
+
+`make search-load` sends searches (`POST /files/search`) at a fixed rate as
+members of 1, 10 and 200 shared drives, and of one big drive of many folders,
+and reports p50 and p95 latency and errors per group, with the CPU of
+OpenSearch and of the Stack sampled meanwhile
+([ADR 008](../../docs/adr/008-adr-server-side-file-search-v2.md)). It runs
+on the bundled Stack only: search is not deployed on shared DEV.
+
+```console
+$ make search-up
+$ make seed-org SEED_USERS=20 SEED_CONTEXT_NAME=load-org-sharing
+$ make search-load-prepare ACTORS_DOMAIN='seed-<32-hex-id>.localhost:8080'
+$ make search-load ACTORS_DOMAIN='seed-<32-hex-id>.localhost:8080' SEARCH_RATE=5 SEARCH_DURATION=1m
+$ make search-down
+```
+
+`make search-up` restarts the Stack with OpenSearch (`compose.search.yaml`);
+`make search-down` restarts it without, as the other scenarios expect: with
+search configured, every new instance gets a search-index trigger.
+
+`make search-load-prepare` builds the fixture once. The organization creates
+200 drives of `SEARCH_FILES_PER_DRIVE` files (default 20), named from a few
+words, and shares them through contacts groups with `SEARCH_USERS_PER_LEVEL`
+members per drive count (default 5; `SEARCH_LEVELS`, default `1,10,200`).
+It also creates a big drive of `SEARCH_BIG_DRIVE_FOLDERS` folders (default
+50000), 100 under its root and the others under them, shared with
+`SEARCH_USERS_PER_LEVEL` other members: each search sends all the folder keys
+of the caller's drives to OpenSearch, so this group shows what many folders
+cost. Each member gets `SEARCH_OWN_FILES` files of its own (default 200, 20 per
+word, so that every search fills its page of 20). The members
+accept on their own; the runner, which turns search on first, waits, up to
+`SEARCH_SETTLE_MS` (default 30 minutes), until each member finds the last of
+its drives and its own files. A fixture is recorded in
+`data/results/search-load-<prefix>.json` and is not prepared again: after a
+prepare that fails half-way, remove the organization (`make seed-org-cleanup`)
+and this file, and seed another one.
+
+`make search-load` mints the members' tokens and runs k6 with one
+`constant-arrival-rate` scenario per group, one group after another
+(`SEARCH_RATE` searches per second, default 5, for `SEARCH_DURATION` each,
+default 1m, with at most `SEARCH_MAX_VUS` VUs, default 50). Each search picks
+a member and a word or the start of one. The run fails when fewer than
+`MIN_SUCCESS_RATE` (default 0.99) of the searches of a group find files.
+`data/results/<EXECUTION_ID>-search-load.json` records, per group (`drives` is
+`big` for the big drive), the searches, the latency, the errors, the rate of
+searches that found files, and the average and highest CPU of OpenSearch (of
+all the cores) and of the Stack (of one core), and the dropped iterations.
+
 ## Campaigns
 
 A campaign runs every runner in a row and keeps everything about the run
@@ -971,6 +1020,7 @@ $ make upload-capacity FILE_SIZE=1K MAX_VUS=8
 $ make cozy-shared-drive-prepare
 $ make shared-drive-ramp
 $ make campaign CAMPAIGN=smoke
+$ make search-load ACTORS_DOMAIN=...
 $ make cozy-status
 $ make cozy-logs
 $ make cozy-down

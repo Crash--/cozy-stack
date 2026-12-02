@@ -5,7 +5,10 @@ package settings
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,9 +80,20 @@ func (h *HTTPHandler) getInstance(c echo.Context) error {
 		doc.M["default_redirection"] = inst.DefaultAppAndPath()
 	}
 
-	// Allow any application with a token
-	if _, err = middlewares.GetPermission(c); err != nil {
+	// Allow any application with a token, but not the visitors of a share
+	pdoc, err := middlewares.GetPermission(c)
+	if err != nil {
 		return err
+	}
+	switch pdoc.Type {
+	case permission.TypeShareByLink, permission.TypeSharePreview, permission.TypeShareInteract:
+		return middlewares.ErrForbidden
+	case permission.TypeOauth:
+		// The stack of another member of a sharing: its token is only for that
+		// sharing, and unlike the kind of its client, it can't be changed.
+		if !pdoc.Permissions.Some(func(r permission.Rule) bool { return r.Type != consts.Sharings }) {
+			return middlewares.ErrForbidden
+		}
 	}
 
 	if url, err := h.svc.GetLegalNoticeUrl(inst); err != nil {
@@ -112,6 +126,7 @@ func (h *HTTPHandler) updateInstance(c echo.Context) error {
 		return err
 	}
 
+	var current *couchdb.JSONDoc // the stored settings, when already loaded
 	pdoc, err := middlewares.GetPermission(c)
 	if err != nil || pdoc.Type != permission.TypeCLI {
 		delete(doc.M, "auth_mode")
@@ -140,7 +155,7 @@ func (h *HTTPHandler) updateInstance(c echo.Context) error {
 		if inst.HasSignup() {
 			guarded = append(guarded, "phone", "recovery_email")
 		}
-		current, err := inst.SettingsDocument()
+		current, err = inst.SettingsDocument()
 		if err != nil {
 			return err
 		}
@@ -151,6 +166,10 @@ func (h *HTTPHandler) updateInstance(c echo.Context) error {
 				delete(doc.M, field)
 			}
 		}
+	}
+
+	if err := checkInstanceSettings(inst, doc, current); err != nil {
+		return err
 	}
 
 	if err := lifecycle.Patch(inst, &lifecycle.Options{SettingsObj: doc}); err != nil {
@@ -175,6 +194,72 @@ func (h *HTTPHandler) updateInstance(c echo.Context) error {
 	doc.M["context"] = inst.ContextName
 
 	return jsonapi.Data(c, http.StatusOK, &apiInstance{doc}, nil)
+}
+
+// settingsOnlyLocales are offered by the Settings app, but the stack itself
+// speaks English to their users: its catalogs are not complete in them.
+var settingsOnlyLocales = []string{"ru", "vi"}
+
+// checkInstanceSettings refuses a new locale, time zone or context that the
+// stack cannot use. current is the stored settings document, or nil if not
+// loaded yet.
+func checkInstanceSettings(inst *instance.Instance, doc, current *couchdb.JSONDoc) error {
+	if same, err := checkSetting(doc, "locale", inst.Locale, func(l string) bool {
+		return slices.Contains(consts.SupportedLocales, l) || slices.Contains(settingsOnlyLocales, l)
+	}); err != nil {
+		return err
+	} else if same {
+		// Left out of the patch, so a conflict retry cannot write it again
+		// over a concurrent repair.
+		delete(doc.M, "locale")
+	}
+	if same, err := checkSetting(doc, "context", inst.ContextName, func(name string) bool {
+		_, inContexts := config.GetConfig().Contexts[name]
+		_, inRegistries := config.GetConfig().Registries[name]
+		return inContexts || inRegistries
+	}); err != nil {
+		return err
+	} else if same {
+		delete(doc.M, "context")
+	}
+	if doc.M["tz"] == nil {
+		return nil
+	}
+	if current == nil {
+		var err error
+		if current, err = inst.SettingsDocument(); err != nil {
+			return err
+		}
+	}
+	// The zone stays in doc even when unchanged, as it replaces the whole
+	// settings document. LoadLocation also accepts "" (UTC) and "Local" (the
+	// host's zone), which are not IANA identifiers clients can use.
+	_, err := checkSetting(doc, "tz", current.M["tz"], func(tz string) bool {
+		_, err := time.LoadLocation(tz)
+		return err == nil && tz != "" && tz != "Local"
+	})
+	return err
+}
+
+// checkSetting checks the attribute key of doc: absent, null or the stored
+// value is accepted, another one must be a string that valid accepts. It tells
+// if the value is the stored one.
+func checkSetting(doc *couchdb.JSONDoc, key string, stored interface{}, valid func(string) bool) (bool, error) {
+	v := doc.M[key]
+	if v == nil {
+		return false, nil
+	}
+	if reflect.DeepEqual(v, stored) {
+		return true, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return false, jsonapi.BadRequest(fmt.Errorf("%s must be a string", key))
+	}
+	if !valid(s) {
+		return false, jsonapi.BadRequest(fmt.Errorf("invalid %s %q", key, s))
+	}
+	return false, nil
 }
 
 func (h *HTTPHandler) updateInstanceTOS(c echo.Context) error {

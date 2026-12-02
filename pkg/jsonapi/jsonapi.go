@@ -220,6 +220,17 @@ func DataErrorList(c echo.Context, errs ...*Error) error {
 // Bind is used to unmarshal an input JSONApi document. It binds an
 // incoming request to a attribute type.
 func Bind(body io.Reader, attrs interface{}) (*ObjectMarshalling, error) {
+	obj, err := BindResponse(body, attrs)
+	switch err.(type) {
+	case nil, *Error, *echo.HTTPError:
+		return obj, err
+	}
+	return nil, BadJSON()
+}
+
+// BindResponse is Bind for the response of another server: the cause of a
+// decoding error is kept, for the logs.
+func BindResponse(body io.Reader, attrs interface{}) (*ObjectMarshalling, error) {
 	decoder := json.NewDecoder(body)
 	var doc *Document
 	if err := decoder.Decode(&doc); err != nil {
@@ -245,14 +256,14 @@ func BindCompound(body io.Reader) ([]*ObjectMarshalling, error) {
 	decoder := json.NewDecoder(body)
 	var doc Document
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, err
+		return nil, BadJSON()
 	}
 	if doc.Data == nil {
 		return nil, BadJSON()
 	}
 	var objs []*ObjectMarshalling
 	if err := json.Unmarshal(*doc.Data, &objs); err != nil {
-		return nil, err
+		return nil, BadJSON()
 	}
 	for _, obj := range objs {
 		if obj == nil {
@@ -264,23 +275,54 @@ func BindCompound(body io.Reader) ([]*ObjectMarshalling, error) {
 
 // BindRelations extracts a Relationships request ( a list of ResourceIdentifier)
 func BindRelations(req *http.Request) ([]couchdb.DocReference, error) {
-	var out []couchdb.DocReference
+	return bindRelations(req, func(ref *couchdb.DocReference) bool {
+		return ref.Type != "" && ref.ID != ""
+	})
+}
+
+// BindFileTargets is BindRelations for a handler where the references are the
+// files to update: only their ids are used, and clients like Cozy Desktop don't
+// send their types.
+func BindFileTargets(req *http.Request) ([]couchdb.DocReference, error) {
+	return bindRelations(req, func(ref *couchdb.DocReference) bool {
+		return ref.ID != ""
+	})
+}
+
+// BindRelationsToRemove is BindRelations for a handler that removes the given
+// references from a document: it also accepts an identifier with an empty type
+// or id, so that such a reference stored by an older version can be removed.
+func BindRelationsToRemove(req *http.Request) ([]couchdb.DocReference, error) {
+	return bindRelations(req, func(*couchdb.DocReference) bool { return true })
+}
+
+func bindRelations(req *http.Request, isValid func(*couchdb.DocReference) bool) ([]couchdb.DocReference, error) {
 	decoder := json.NewDecoder(req.Body)
 	var doc Document
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, err
+		return nil, BadJSON()
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, BadJSON()
 	}
 	if doc.Data == nil {
 		return nil, BadJSON()
 	}
 	// Attempt Unmarshaling either as ResourceIdentifier or []ResourceIdentifier
-	if err := json.Unmarshal(*doc.Data, &out); err != nil {
+	var refs []*couchdb.DocReference
+	if err := json.Unmarshal(*doc.Data, &refs); err != nil {
 		var ri couchdb.DocReference
 		if err = json.Unmarshal(*doc.Data, &ri); err != nil {
-			return nil, err
+			return nil, BadJSON()
 		}
-		out = []couchdb.DocReference{ri}
-		return out, nil
+		refs = []*couchdb.DocReference{&ri}
+	}
+	out := make([]couchdb.DocReference, 0, len(refs))
+	for _, ref := range refs {
+		if ref == nil || !isValid(ref) {
+			return nil, BadJSON()
+		}
+		out = append(out, *ref)
 	}
 	return out, nil
 }

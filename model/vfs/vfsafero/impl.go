@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/cozy/cozy-stack/model/vfs"
+	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/filetype"
 	"github.com/cozy/cozy-stack/pkg/lock"
 
@@ -166,11 +167,16 @@ func (afs *aferoVFS) Delete() error {
 	return nil
 }
 
-func (afs *aferoVFS) CreateDir(doc *vfs.DirDoc) error {
+func (afs *aferoVFS) CreateDir(doc *vfs.DirDoc, opts ...vfs.CreateOptions) error {
 	if lockerr := afs.mu.Lock(); lockerr != nil {
 		return lockerr
 	}
 	defer afs.mu.Unlock()
+	if !vfs.OptionsAllowCreationInTrash(opts) {
+		if err := afs.Indexer.CheckParentNotInTrash(doc.DirID); err != nil {
+			return err
+		}
+	}
 	err := afs.fs.Mkdir(doc.Fullpath, 0755)
 	if err != nil {
 		return err
@@ -244,6 +250,8 @@ func (afs *aferoVFS) CreateFile(newdoc, olddoc *vfs.FileDoc, opts ...vfs.CreateO
 		capsize: capsize,
 		hash:    hash,
 		meta:    extractor,
+
+		allowTrash: vfs.OptionsAllowCreationInTrash(opts),
 	}, nil
 }
 
@@ -618,6 +626,11 @@ func (afs *aferoVFS) UpdateFileDoc(olddoc, newdoc *vfs.FileDoc) error {
 		return lockerr
 	}
 	defer afs.mu.Unlock()
+	if newdoc.DirID != olddoc.DirID && !newdoc.Trashed {
+		if err := afs.Indexer.CheckParentNotInTrash(newdoc.DirID); err != nil {
+			return err
+		}
+	}
 	if newdoc.DirID != olddoc.DirID || newdoc.DocName != olddoc.DocName {
 		oldpath, err := afs.Indexer.FilePath(olddoc)
 		if err != nil {
@@ -655,6 +668,11 @@ func (afs *aferoVFS) UpdateDirDoc(olddoc, newdoc *vfs.DirDoc) error {
 		return lockerr
 	}
 	defer afs.mu.Unlock()
+	if newdoc.DirID != olddoc.DirID && newdoc.DirID != consts.TrashDirID {
+		if err := afs.Indexer.CheckParentNotInTrash(newdoc.DirID); err != nil {
+			return err
+		}
+	}
 	if newdoc.Fullpath != olddoc.Fullpath {
 		if err := safeRenameDir(afs, olddoc.Fullpath, newdoc.Fullpath); err != nil {
 			return err
@@ -761,6 +779,8 @@ type aferoFileCreation struct {
 	hash    hash.Hash          // hash we build up along the file
 	meta    *vfs.MetaExtractor // extracts metadata from the content
 	err     error              // write error
+
+	allowTrash bool
 }
 
 func (f *aferoFileCreation) Read(p []byte) (int, error) {
@@ -862,16 +882,26 @@ func (f *aferoFileCreation) Close() (err error) {
 		return vfs.ErrContentLengthMismatch
 	}
 
-	lockerr := f.afs.mu.Lock()
-	if lockerr != nil {
+	return f.afs.commitFile(newdoc, olddoc, f.tmppath, f.size, f.capsize, f.allowTrash, nil)
+}
+
+// commitFile adds a file to the index and moves its content from tmppath to
+// its place. check, when given, runs with the lock of the VFS held.
+func (afs *aferoVFS) commitFile(newdoc, olddoc *vfs.FileDoc, tmppath string, size, capsize int64, allowTrash bool, check func() error) error {
+	if lockerr := afs.mu.Lock(); lockerr != nil {
 		return lockerr
 	}
-	defer f.afs.mu.Unlock()
+	defer afs.mu.Unlock()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 
 	// Check again that a file with the same path does not exist. It can happen
 	// when the same file is uploaded twice in parallel.
 	if olddoc == nil {
-		exists, err := f.afs.Indexer.DirChildExists(newdoc.DirID, newdoc.DocName)
+		exists, err := afs.Indexer.DirChildExists(newdoc.DirID, newdoc.DocName)
 		if err != nil {
 			return err
 		}
@@ -880,23 +910,23 @@ func (f *aferoFileCreation) Close() (err error) {
 		}
 	}
 
-	var newpath string
-	newpath, err = f.afs.Indexer.FilePath(newdoc)
+	newpath, err := afs.Indexer.FilePath(newdoc)
 	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(newpath, vfs.TrashDirName+"/") {
+	newdoc.Trashed = strings.HasPrefix(newpath, vfs.TrashDirName+"/")
+	if newdoc.Trashed && !allowTrash {
 		return vfs.ErrParentInTrash
 	}
 
 	var v *vfs.Version
 	if olddoc != nil {
 		v = vfs.NewVersion(olddoc)
-		err = f.afs.Indexer.UpdateFileDoc(olddoc, newdoc)
+		err = afs.Indexer.UpdateFileDoc(olddoc, newdoc)
 	} else if newdoc.ID() == "" {
-		err = f.afs.Indexer.CreateFileDoc(newdoc)
+		err = afs.Indexer.CreateFileDoc(newdoc)
 	} else {
-		err = f.afs.Indexer.CreateNamedFileDoc(newdoc)
+		err = afs.Indexer.CreateNamedFileDoc(newdoc)
 	}
 	if err != nil {
 		return err
@@ -904,8 +934,8 @@ func (f *aferoFileCreation) Close() (err error) {
 
 	if v != nil {
 		vPath := pathForVersion(v)
-		_ = f.afs.fs.MkdirAll(filepath.Dir(vPath), 0755)
-		if err = f.afs.fs.Rename(newpath, vPath); err != nil {
+		_ = afs.fs.MkdirAll(filepath.Dir(vPath), 0755)
+		if err = afs.fs.Rename(newpath, vPath); err != nil {
 			// If we can't move the content, we just don't create the version,
 			// but still let the upload for the new content finishes.
 			v = nil
@@ -913,35 +943,35 @@ func (f *aferoFileCreation) Close() (err error) {
 	}
 
 	// move the temporary file to its final location
-	if err = f.afs.fs.Rename(f.tmppath, newpath); err != nil {
+	if err = afs.fs.Rename(tmppath, newpath); err != nil {
 		if v != nil {
 			vPath := pathForVersion(v)
-			_ = f.afs.fs.Rename(vPath, newpath)
+			_ = afs.fs.Rename(vPath, newpath)
 		}
 		return err
 	}
 
 	if v != nil {
-		actionV, toClean, _ := vfs.FindVersionsToClean(f.afs, newdoc.DocID, v)
+		actionV, toClean, _ := vfs.FindVersionsToClean(afs, newdoc.DocID, v)
 		if bytes.Equal(newdoc.MD5Sum, olddoc.MD5Sum) {
 			actionV = vfs.CleanCandidateVersion
 		}
 		if actionV == vfs.KeepCandidateVersion {
-			if errv := f.afs.Indexer.CreateVersion(v); errv != nil {
+			if errv := afs.Indexer.CreateVersion(v); errv != nil {
 				actionV = vfs.CleanCandidateVersion
 			}
 		}
 		if actionV == vfs.CleanCandidateVersion {
 			vPath := pathForVersion(v)
-			_ = f.afs.fs.Remove(vPath)
+			_ = afs.fs.Remove(vPath)
 		}
 		for _, old := range toClean {
-			_ = cleanOldVersion(f.afs, old)
+			_ = cleanOldVersion(afs, old)
 		}
 	}
 
-	if f.capsize > 0 && f.size >= f.capsize {
-		vfs.PushDiskQuotaAlert(f.afs, true)
+	if capsize > 0 && size >= capsize {
+		vfs.PushDiskQuotaAlert(afs, true)
 	}
 
 	return nil

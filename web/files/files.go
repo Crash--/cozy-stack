@@ -116,6 +116,9 @@ func Create(c echo.Context, sharedDrive *sharing.Sharing) (*vfs.FileDoc, error) 
 		err = ErrDocTypeInvalid
 	}
 
+	if errors.Is(err, errResponseSent) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, WrapVfsError(err)
 	}
@@ -173,6 +176,16 @@ func createFileHandler(c echo.Context, fs vfs.VFS, sharedDrive *sharing.Sharing)
 		return nil, err
 	}
 
+	isNote := filepath.Ext(doc.DocName) == ".cozy-note"
+	if sharedDrive != nil || isNote || c.QueryParam("SourceURL") != "" {
+		if refused, err := refuseResumableUpload(c); refused {
+			if err == nil {
+				err = errResponseSent
+			}
+			return nil, err
+		}
+	}
+
 	body := c.Request().Body
 	if sourceURL := c.QueryParam("SourceURL"); sourceURL != "" {
 		req, err := http.NewRequestWithContext(c.Request().Context(), http.MethodGet, sourceURL, nil)
@@ -191,7 +204,7 @@ func createFileHandler(c echo.Context, fs vfs.VFS, sharedDrive *sharing.Sharing)
 		doc.ByteSize = res.ContentLength
 	}
 
-	if filepath.Ext(doc.DocName) == ".cozy-note" {
+	if isNote {
 		err := note.ImportFile(inst, doc, nil, body)
 		if err != nil {
 			inst.Logger().WithNamespace("files").
@@ -199,6 +212,20 @@ func createFileHandler(c echo.Context, fs vfs.VFS, sharedDrive *sharing.Sharing)
 			return nil, WrapVfsError(err)
 		}
 		return NewFile(doc, inst, sharedDrive), nil
+	}
+
+	if sharedDrive == nil && c.QueryParam("SourceURL") == "" {
+		handled, created, err := startUpload(c, fs, doc, nil, "")
+		if handled {
+			if err != nil {
+				return nil, err
+			}
+			if created == nil {
+				return nil, errResponseSent
+			}
+			maybeNotifyShareByLinkUpload(c, inst, created.DocName, created.ID(), created.DirID, false)
+			return NewFile(created, inst, sharedDrive), nil
+		}
 	}
 
 	file, err := fs.CreateFile(doc, nil)
@@ -372,7 +399,14 @@ func OverwriteFileContent(c echo.Context, sharedDrive *sharing.Sharing) (*vfs.Fi
 		return nil, err
 	}
 
-	if filepath.Ext(newdoc.DocName) == ".cozy-note" {
+	isNote := filepath.Ext(newdoc.DocName) == ".cozy-note"
+	if sharedDrive != nil || isNote {
+		if refused, err := refuseResumableUpload(c); refused {
+			return nil, err
+		}
+	}
+
+	if isNote {
 		err := note.ImportFile(instance, newdoc, olddoc, c.Request().Body)
 		if err != nil {
 			instance.Logger().WithNamespace("files").
@@ -381,6 +415,16 @@ func OverwriteFileContent(c echo.Context, sharedDrive *sharing.Sharing) (*vfs.Fi
 		}
 		recordEdit(c, nil, newdoc)
 		return newdoc, FileData(c, http.StatusOK, newdoc, true, nil, sharedDrive)
+	}
+
+	if sharedDrive == nil {
+		handled, updated, err := startUpload(c, instance.VFS(), newdoc, olddoc, wantedRev(c))
+		if handled {
+			if err != nil || updated == nil {
+				return nil, err
+			}
+			return updated, FileData(c, http.StatusOK, updated, true, nil, sharedDrive)
+		}
 	}
 
 	file, err := instance.VFS().CreateFile(newdoc, olddoc)
@@ -443,6 +487,13 @@ func CopyFile(c echo.Context, inst *instance.Instance, sharedDrive *sharing.Shar
 	if err != nil {
 		return WrapVfsError(err)
 	}
+	// A copy exposes the source content at the destination, so the token needs
+	// read access on the source. On a shared drive, the guard is not enough: it
+	// finds the member in the other sharings by an email and an address that
+	// are not verified.
+	if err := checkPerm(c, permission.GET, nil, olddoc); err != nil {
+		return err
+	}
 	copyName := destinationName
 	if copyName == "" {
 		copyName = fileCopyName(inst, olddoc.DocName)
@@ -492,25 +543,7 @@ func CopyFile(c echo.Context, inst *instance.Instance, sharedDrive *sharing.Shar
 // It is used to duplicate the given file and its metadata except for
 // relationships.
 func FileCopyHandler(c echo.Context) error {
-	inst := middlewares.GetInstance(c)
-
-	// A copy exposes the source content at the destination, so it needs read
-	// access on the source. CopyFile only checks POST on the copy, whose
-	// DirID is the caller-supplied destination: on its own that lets a token
-	// holding POST on one folder copy, then read, any file of the instance.
-	//
-	// Shared drives reach CopyFile through their own guard, which already
-	// checks effective GET on the source, hence the check sitting here rather
-	// than in CopyFile.
-	olddoc, err := inst.VFS().FileByID(c.Param("file-id"))
-	if err != nil {
-		return WrapVfsError(err)
-	}
-	if err := checkPerm(c, permission.GET, nil, olddoc); err != nil {
-		return err
-	}
-
-	return CopyFile(c, inst, nil)
+	return CopyFile(c, middlewares.GetInstance(c), nil)
 }
 
 // ModifyMetadataByIDHandler handles PATCH requests on /files/:file-id
@@ -776,7 +809,7 @@ func getPatches(c echo.Context) ([]*docPatch, error) {
 			return nil, jsonapi.BadJSON()
 		}
 		if err = json.Unmarshal(*obj.Attributes, &patch); err != nil {
-			return nil, err
+			return nil, jsonapi.BadJSON()
 		}
 		patch.docID = obj.ID
 		patch.docPath = ""
@@ -1861,6 +1894,9 @@ func FindFilesMango(c echo.Context) error {
 	if err := json.NewDecoder(c.Request().Body).Decode(&findRequest); err != nil {
 		return jsonapi.Errorf(http.StatusBadRequest, "%s", err)
 	}
+	if findRequest == nil {
+		return jsonapi.BadJSON()
+	}
 
 	if err := middlewares.AllowWholeType(c, permission.GET, consts.Files); err != nil {
 		return err
@@ -1872,7 +1908,10 @@ func FindFilesMango(c echo.Context) error {
 		// Those fields are necessary for the JSON-API response
 		fields := []string{"_id", "_rev", "type", "class", "size", "trashed"}
 		for _, v := range reqFields {
-			v := v.(string)
+			v, ok := v.(string)
+			if !ok {
+				return jsonapi.BadRequest(errors.New("fields must be an array of strings"))
+			}
 			if v == "path" {
 				// path is not stored in database, but added by the stack, and
 				// it requires the dir_id
@@ -2092,6 +2131,12 @@ func changesFeed(
 		err = vfs.FilterNotSynchronizedDocs(inst.VFS(), client.ID(), results)
 		if err != nil {
 			return err
+		}
+		// Desktop downloads the files of the feed. The other clients, like
+		// the mobile apps that replicate the shared drives, keep seeing the
+		// blocked files, to show their antivirus status.
+		if client.ClientKind == "desktop" {
+			FilterAntivirusBlockedDocs(inst, client.ID(), results)
 		}
 	}
 
@@ -2314,7 +2359,8 @@ func fsckHandler(c echo.Context) error {
 	}
 
 	noCache, _ := strconv.ParseBool(c.QueryParam("NoCache"))
-	key := "fsck:" + instance.DBPrefix()
+	// v2: the entries of the old writer could miss the end of the gzip stream.
+	key := "fsck:v2:" + instance.DBPrefix()
 	if !noCache {
 		if r, ok := cacheStorage.GetCompressed(key); ok {
 			return c.Stream(http.StatusOK, echo.MIMEApplicationJSON, r)
@@ -2361,6 +2407,7 @@ func Routes(router *echo.Group) {
 
 	router.POST("/_all_docs", GetAllDocs)
 	router.POST("/_find", FindFilesMango)
+	router.POST("/search", SearchFiles)
 	router.GET("/_changes", ChangesFeedForFiles)
 
 	router.HEAD("/:file-id", HeadDirOrFile)
@@ -2380,6 +2427,9 @@ func Routes(router *echo.Group) {
 	router.POST("/:file-id", CreationHandler)
 	router.PUT("/:file-id", OverwriteFileContentHandler)
 	router.POST("/upload/metadata", UploadMetadataHandler)
+	router.HEAD("/uploads/:upload-id", UploadOffsetHandler)
+	router.PATCH("/uploads/:upload-id", UploadAppendHandler)
+	router.DELETE("/uploads/:upload-id", UploadCancelHandler)
 	router.POST("/:file-id/copy", FileCopyHandler)
 
 	router.GET("/:file-id/thumbnails/:secret/:format", ThumbnailHandler)
@@ -2431,6 +2481,8 @@ func wrapVfsError(err error) *jsonapi.Error {
 	switch err {
 	case ErrDocTypeInvalid:
 		return jsonapi.InvalidAttribute("type", err)
+	case sharing.ErrProvisionedDrive:
+		return jsonapi.Forbidden(err)
 	case os.ErrExist:
 		return jsonapi.Conflict(err)
 	case os.ErrNotExist, swift.ObjectNotFound:
@@ -2573,16 +2625,16 @@ func FileDocFromReq(c echo.Context, name, dirID string) (*vfs.FileDoc, error) {
 // CheckIfMatch checks if the revision provided matches the revision number
 // given in the request, in the header and/or the query.
 func CheckIfMatch(c echo.Context, rev string) error {
-	ifMatch := c.Request().Header.Get("If-Match")
-	revQuery := c.QueryParam("rev")
-	var wantedRev string
-	if ifMatch != "" {
-		wantedRev = ifMatch
+	return checkIfMatch(rev, wantedRev(c))
+}
+
+// wantedRev returns the revision given in the If-Match header or in the rev
+// query parameter.
+func wantedRev(c echo.Context) string {
+	if ifMatch := c.Request().Header.Get("If-Match"); ifMatch != "" {
+		return ifMatch
 	}
-	if revQuery != "" && wantedRev == "" {
-		wantedRev = revQuery
-	}
-	return checkIfMatch(rev, wantedRev)
+	return c.QueryParam("rev")
 }
 
 func checkIfMatch(rev, wantedRev string) error {

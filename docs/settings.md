@@ -367,7 +367,8 @@ route is necessary to actually update the passphrase. See below.
 A `"force": true` parameter can be added in the JSON to force a passphrase on a
 Cozy where authentication by password is disabled and the vault is empty. It
 allows to use Cozy Pass when the authentication on the Cozy is delegated via
-OIDC. When forcing a password reset, you need to regenerate the
+OIDC. Only Cozy Pass, the flagship app and the CLI can use it. When forcing a
+password reset, you need to regenerate the
 
 * public and private keys
 * encryption key
@@ -578,6 +579,8 @@ are:
   email is possible
 - `can_auth_with_oidc` is true when delegated authentication with OIDC is
   possible for this instance.
+- `resumable_uploads` is true when the files of this instance can be uploaded
+  with the [resumable uploads](files.md#resumable-uploads) protocol.
 
 **Note:** both `can_auth_with_password` and `can_auth_with_oidc` can be true
 for an instance where the choice is given to the user of how they want to
@@ -603,7 +606,8 @@ Accept: application/vnd.api+json
             "flat_subdomains": false,
             "can_auth_with_password": true,
             "can_auth_with_magic_links": false,
-            "can_auth_with_oidc": false
+            "can_auth_with_oidc": false,
+            "resumable_uploads": true
         },
         "links": {
             "self": "/settings/capabilities"
@@ -681,7 +685,8 @@ made from an authenticated Web session or Webapp.
 
 ### GET /settings/instance
 
-If the user is logged in, display all instance settings.
+If the user is logged in, display all instance settings. Any token of an app is
+accepted, but not a share code, nor the token of another member of a sharing.
 
 #### Request
 
@@ -791,6 +796,10 @@ No permission is required to use this route, only that the user is logged-in.
 
 If the user is logged in, allow to set the instance fields
 
+The response is a `400 Bad Request` for a new `locale` that is not available, a
+new `tz` that is not an IANA time zone, or a new `context` (CLI only) that is
+not configured. A value sent back unchanged is always accepted.
+
 #### Request
 
 ```http
@@ -814,7 +823,7 @@ Authorization: Bearer settings-token
             "locale": "fr",
             "email": "alice@example.com",
             "public_name": "Alice Martin",
-            "timezone": "Europe/Berlin",
+            "tz": "Europe/Berlin",
             "auth_mode": "two_factor_mail",
             "default_redirection": "drive/#/folder"
         }
@@ -844,7 +853,7 @@ Content-Type: application/json
             "locale": "fr",
             "email": "alice@example.com",
             "public_name": "Alice Martin",
-            "timezone": "Europe/Berlin",
+            "tz": "Europe/Berlin",
             "auth_mode": "two_factor_mail",
             "default_redirection": "drive/#/folder"
         }
@@ -1222,6 +1231,11 @@ order of decreasing priority):
 
 For a given flag, the stack takes the value from the source with the highest
 priority, and does not look at the other sources (no merge).
+
+In a string value, `{orgId}` is replaced by the organization ID of the instance:
+`https://chat-{orgId}.example.com` set on a context gives each organization its
+own URL. Without an organization ID made of letters, digits and inner hyphens
+only, the flag is dropped from the computed list.
 
 ### GET /settings/flags
 
