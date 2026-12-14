@@ -341,6 +341,11 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 		if it.guarded && changedSince(file, it.AsOf) {
 			return Stale, nil
 		}
+		// A remove that names no file finds the pointer where it is now: a person
+		// who placed it there after the read made the remove obsolete
+		if it.FileID == "" && !it.guarded && placedSince(file, b.App, it.AsOf) {
+			return Stale, nil
+		}
 		markWrite(inst, file, b.App, it.AsOf)
 		return Done, inst.VFS().DestroyFile(file)
 	case OpTrash, OpRestore:
@@ -376,7 +381,8 @@ func applyFallback(b *Batch, it *Item) (Outcome, error) {
 }
 
 // olderThanApplied tells if asOf is older than the last command applied to
-// the pointer. The writes of a person leave externalAsOf as it is.
+// the pointer. The writes of a person leave externalAsOf as it is: a remove
+// checks them apart (placedSince).
 func olderThanApplied(file *vfs.FileDoc, asOf time.Time) bool {
 	applied := appliedAsOf(file)
 	return !applied.IsZero() && asOf.Before(applied)
@@ -669,10 +675,15 @@ func uniqueName(fs vfs.VFS, dirID, name string) string {
 }
 
 // markWrite names the service in the file, so the consumers of the file events
-// tell its writes from the ones of a person.
+// tell its writes from the ones of a person. The cozyMetadata it gives a file
+// that has none is dated by the file, and names no app that made it (a person
+// may have moved it here): a write of the service is no change of a person
+// (changedSince, placedSince).
 func markWrite(inst *instance.Instance, file *vfs.FileDoc, app string, asOf time.Time) {
 	if file.CozyMetadata == nil {
 		file.CozyMetadata = vfs.NewCozyMetadata(inst.PageURL("/", nil))
+		file.CozyMetadata.CreatedAt = file.CreatedAt
+		file.CozyMetadata.UpdatedAt = file.CreatedAt
 	}
 	file.CozyMetadata.UpdatedByApp(&metadata.UpdatedByAppEntry{Slug: app, Date: time.Now(), Instance: inst.PageURL("/", nil)})
 	if file.Metadata == nil {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cozy/cozy-stack/model/instance"
+	pointers "github.com/cozy/cozy-stack/model/pointer"
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/prefixer"
@@ -27,7 +28,7 @@ func TestMovingPointersBetweenInstancesKeepsThem(t *testing.T) {
 		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
 	}
 	env := setupSharedDrivesEnv(t)
-	_, eB, _ := env.createClients(t)
+	eA, eB, _ := env.createClients(t)
 
 	var mu sync.Mutex
 	var changes []fileChange
@@ -142,5 +143,55 @@ func TestMovingPointersBetweenInstancesKeepsThem(t *testing.T) {
 		require.NotNil(t, author, "the move names who made it")
 		assert.Equal(t, "betty@example.net", author.Email)
 		assert.Contains(t, author.Instance, env.betty.Domain)
+	})
+
+	// The service read, while the document was in the drive, that betty keeps no
+	// pointer of her own; its command arrives after she took the pointer out
+	b := &pointers.Batch{App: "docs-side-service", Mime: "application/vnd.twake.docs", Folder: "Docs"}
+	removeReadBefore := func(t *testing.T, inst *instance.Instance, externalID string, read time.Time) pointers.Outcome {
+		t.Helper()
+		outcome, err := pointers.Apply(b, &pointers.Item{Op: pointers.OpRemove, Instance: inst.Domain, ExternalID: externalID, AsOf: read})
+		require.NoError(t, err)
+		return outcome
+	}
+	inDrive := func(field, id string) string {
+		return `"source": {"instance": "https://` + env.acme.Domain + `", "sharing_id": "` + env.firstSharingID + `", "` + field + `": "` + id + `"}`
+	}
+	toRoot := `"dest": {"dir_id": "` + consts.RootDirID + `"}`
+
+	t.Run("ACommandOlderThanTheMoveLeavesThePointerMovedToAnotherInstance", func(t *testing.T) {
+		src := pointer(env.acme, env.productDirID, "back-home.docs-note", "doc-back-home")
+		read := time.Now().UTC()
+		postMove(t, eB, env.bettyToken, `{`+inDrive("file_id", src.ID())+`, `+toRoot+`}`)
+		moved := arrival(env.betty, consts.RootDirID, "back-home.docs-note")
+
+		assert.Equal(t, pointers.Stale, removeReadBefore(t, env.betty, "doc-back-home", read))
+		still, err := env.betty.VFS().FileByID(moved.ID())
+		require.NoError(t, err, "the pointer betty moved stays")
+		assert.Equal(t, consts.RootDirID, still.DirID)
+	})
+
+	t.Run("ACommandOlderThanTheMoveLeavesThePointerMovedWithinTheInstance", func(t *testing.T) {
+		src := pointer(env.acme, env.productDirID, "out-of-drive.docs-note", "doc-out-of-drive")
+		read := time.Now().UTC()
+		postMove(t, eA, env.acmeToken, `{`+inDrive("file_id", src.ID())+`, `+toRoot+`}`)
+
+		assert.Equal(t, pointers.Stale, removeReadBefore(t, env.acme, "doc-out-of-drive", read))
+		still, err := env.acme.VFS().FileByID(src.ID())
+		require.NoError(t, err, "the pointer acme took out of its drive stays")
+		assert.Equal(t, consts.RootDirID, still.DirID)
+	})
+
+	// The pointers of a folder taken out of a drive are dated as they leave it
+	t.Run("ACommandOlderThanTheMoveLeavesThePointerOfAFolderTakenOutOfTheDrive", func(t *testing.T) {
+		dir, err := vfs.MkdirAll(env.acme.VFS(), "/"+env.rootDirName+"/Product/Plans")
+		require.NoError(t, err)
+		src := pointer(env.acme, dir.ID(), "in-plans.docs-note", "doc-in-plans")
+		read := time.Now().UTC()
+		postMove(t, eA, env.acmeToken, `{`+inDrive("dir_id", dir.ID())+`, `+toRoot+`}`)
+
+		assert.Equal(t, pointers.Stale, removeReadBefore(t, env.acme, "doc-in-plans", read))
+		_, err = env.acme.VFS().FileByID(src.ID())
+		require.NoError(t, err, "the pointer of the folder acme took out of its drive stays")
 	})
 }

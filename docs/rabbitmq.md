@@ -751,6 +751,13 @@ on any instances, by batches of at most 200 items:
 - `asOf` is when the service read what the command brings. The Stack keeps
   the `asOf` of the last command applied in `metadata.externalAsOf`, and
   ignores an older command. The writes of a person leave it as it is.
+- A `remove` without `fileId` is also ignored when a person made or changed
+  the pointer at or after `asOf`: its `created_at` (a move to another instance
+  makes a new file) or its `cozyMetadata.updatedAt` (a move within the
+  instance, a folder taken in or out of a shared drive, but also a rename).
+  Those are dates of the Stack, compared with the `asOf` of the service. The
+  pointers the service made do not count: the Stack may apply their creation
+  after a later read. A `remove` with `fileId` is applied as before.
 - `ensure` with `trashed` also puts the existing pointer in the trash, or
   takes it out.
 - `sync` brings the pointers of a `scope` of an instance to a `wanted` state,

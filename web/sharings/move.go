@@ -572,6 +572,8 @@ func moveFileSameStack(c echo.Context, srcInst *instance.Instance, destInst *ins
 		if err != nil {
 			return err
 		}
+		// Dated as a write of the person, as PATCH /files does
+		files.UpdateFileCozyMetadata(c, srcFile, false)
 		newFile, err := vfs.ModifyFileMetadata(srcInst.VFS(), srcFile, patch)
 		if err != nil {
 			return files.WrapVfsError(err)
