@@ -344,6 +344,9 @@ func apply(b *Batch, it *Item) (Outcome, error) {
 		// A remove that names no file finds the pointer where it is now: a person
 		// who placed it there after the read made the remove obsolete
 		if it.FileID == "" && !it.guarded && placedSince(file, b.App, it.AsOf) {
+			if err := tellRefused(inst, b, it, file); err != nil {
+				return "", err
+			}
 			return Stale, nil
 		}
 		markWrite(inst, file, b.App, it.AsOf)

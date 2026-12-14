@@ -67,6 +67,9 @@ type Batch struct {
 
 // Item is one command on the pointer of a document on an instance.
 type Item struct {
+	// ID names the command for the service, which finds it again in the event
+	// of its refusal.
+	ID         string `json:"id,omitempty"`
 	Op         string `json:"op"`
 	Instance   string `json:"instance"`
 	ExternalID string `json:"externalId"`
