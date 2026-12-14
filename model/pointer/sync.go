@@ -111,13 +111,29 @@ func applySync(inst *instance.Instance, b *Batch, it *Item) (Outcome, error) {
 
 // changedSince tells if the file was made or changed, by a person or a client
 // of the files API, at or after the time: the service's own writes leave
-// cozyMetadata.updatedAt as it is.
+// cozyMetadata.updatedAt as it is, or date by the file the cozyMetadata they
+// give a file that has none (markWrite).
 func changedSince(f *vfs.FileDoc, at time.Time) bool {
 	last := f.CreatedAt
 	if f.CozyMetadata != nil && f.CozyMetadata.UpdatedAt.After(last) {
 		last = f.CozyMetadata.UpdatedAt
 	}
 	return !last.Before(at)
+}
+
+// placedSince tells if a person made or changed the pointer at or after the
+// time: its creation (a move to another instance makes a new file), or its
+// cozyMetadata.updatedAt (a move within the instance, a folder taken in or out
+// of a shared drive, a rename). The pointers the service made are left out: the
+// stack applies a command after the service read it, so their creation may
+// well follow the read of a later command.
+func placedSince(f *vfs.FileDoc, app string, at time.Time) bool {
+	cm := f.CozyMetadata
+	byService := cm != nil && cm.CreatedByApp == app
+	if !byService && !f.CreatedAt.Before(at) {
+		return true
+	}
+	return cm != nil && (!byService || cm.UpdatedAt.After(cm.CreatedAt)) && !cm.UpdatedAt.Before(at)
 }
 
 // takenSuffix is a suffix uniqueName writes, " (2)" to " (maxSuffix)": any
