@@ -394,6 +394,15 @@ CloudEvents read by other apps, with the event type as routing key and
   organisation the owner is the organisation, not a person: it is left out. A
   member without instance has no `member`: `email` names her. A member with
   neither is left out.
+- `com.twake.drive.pointer.refused.v1`: a command of `drive.pointer.batch`
+  refused because a person placed the pointer after the service read it (see
+  Pointers below), published by the instance the command names. `app` and
+  `mime` are the ones of its batch, so a service keeps its own refusals;
+  `command` carries its `id` (when the service gave one), `op`, `instance`,
+  `external_id`, `file_id` (the pointer it found), `scope` and `as_of`;
+  `reason` is `stale`; `at` is when the Stack refused it. The other outcomes
+  (applied, nothing to do, older than a command already applied) have no
+  event.
 
 ### Handlers
 
@@ -757,7 +766,9 @@ on any instances, by batches of at most 200 items:
   instance, a folder taken in or out of a shared drive, but also a rename).
   Those are dates of the Stack, compared with the `asOf` of the service. The
   pointers the service made do not count: the Stack may apply their creation
-  after a later read. A `remove` with `fileId` is applied as before.
+  after a later read. A `remove` with `fileId` is applied as before. Such a
+  refused `remove` is told by `com.twake.drive.pointer.refused.v1`, with the
+  `id` the item may carry to name the command.
 - `ensure` with `trashed` also puts the existing pointer in the trash, or
   takes it out.
 - `sync` brings the pointers of a `scope` of an instance to a `wanted` state,

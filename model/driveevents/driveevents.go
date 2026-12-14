@@ -52,6 +52,10 @@ const (
 	LinkCreated = "com.twake.drive.sharing.link.created.v1"
 	LinkUpdated = "com.twake.drive.sharing.link.updated.v1"
 	LinkRevoked = "com.twake.drive.sharing.link.revoked.v1"
+
+	// PointerRefused tells a side service that a command on a pointer was
+	// refused, read before a person placed the pointer.
+	PointerRefused = "com.twake.drive.pointer.refused.v1"
 )
 
 func init() {
