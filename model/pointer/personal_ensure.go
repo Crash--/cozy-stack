@@ -26,12 +26,12 @@ import (
 )
 
 func init() {
-	rabbitmq.RegisterHandler(Queue, func(messaging.Publisher) rabbitmq.Handler {
+	rabbitmq.RegisterHandler(Queue, func(p messaging.Publisher) rabbitmq.Handler {
 		conf := config.GetConfig()
 		if !conf.PointerCommands {
 			return nil
 		}
-		h := commandHandler{senders: map[string]config.PointerSender{}}
+		h := commandHandler{publisher: p, senders: map[string]config.PointerSender{}}
 		for _, sender := range conf.PointerSenders {
 			mimes := make([]string, len(sender.Mimes))
 			for i, mime := range sender.Mimes {
@@ -46,21 +46,27 @@ func init() {
 
 // commandHandler consumes the pointer commands of the side services.
 type commandHandler struct {
+	publisher messaging.Publisher
 	// senders are the side services, by RabbitMQ user.
 	senders map[string]config.PointerSender
 }
 
 func (h commandHandler) Handle(ctx context.Context, d amqp.Delivery) error {
-	if d.RoutingKey != RoutingKeyBatch {
-		return malformed("routing key %s is not handled", d.RoutingKey)
-	}
 	// The broker refuses a user-id that is not the user of the connection.
 	sender, ok := h.senders[d.UserId]
 	if !ok || d.UserId == "" {
-		return malformed("%q is no pointer sender", d.UserId)
+		return fmt.Errorf("%s: %w: %q is no pointer sender", d.RoutingKey, rabbitmq.ErrMalformed, d.UserId)
 	}
-	run := &batchRun{apps: map[string]string{}}
-	err := handleBatch(d.Body, sender, instanceKey, 1, run.applyPersonalCommand)
+	var err error
+	switch d.RoutingKey {
+	case RoutingKeyBatch:
+		run := &batchRun{apps: map[string]string{}}
+		err = handleBatch(d.Body, sender, instanceKey, 1, run.applyCommand)
+	case RoutingKeyDescribe:
+		err = describeDrive(ctx, h.publisher, sender, d.Body)
+	default:
+		return malformed("routing key %s is not handled", d.RoutingKey)
+	}
 	if err != nil && !errors.Is(err, rabbitmq.ErrMalformed) {
 		backOff(ctx, d)
 	}
@@ -108,7 +114,13 @@ type batchRun struct {
 	apps map[string]string
 }
 
-func (r *batchRun) applyPersonalCommand(b *Batch, it *BatchItem) error {
+// resolver reads the drive roots and the folders again for each command: a
+// folder moved, or a drive made, between two items changes the scope.
+func (r *batchRun) resolver(inst *instance.Instance) (*ScopeResolver, error) {
+	return NewScopeResolver(inst)
+}
+
+func (r *batchRun) applyCommand(b *Batch, it *BatchItem) error {
 	inst, err := lifecycle.GetInstance(it.Instance)
 	if errors.Is(err, instance.ErrNotFound) || errors.Is(err, instance.ErrIllegalDomain) {
 		log.WithDomain(it.Instance).Warnf("%s refused: unknown instance", it.Op)
@@ -121,7 +133,11 @@ func (r *batchRun) applyPersonalCommand(b *Batch, it *BatchItem) error {
 		log.WithDomain(inst.Domain).Warnf("%s refused: blocked or deleted instance", it.Op)
 		return fmt.Errorf("%w: blocked or deleted instance", errDefinitive)
 	}
-	err = r.applyPersonal(inst, b, it)
+	if it.Scope == ScopeDrive {
+		err = r.applyDrive(inst, b, it)
+	} else {
+		err = r.applyPersonal(inst, b, it)
+	}
 	if errors.Is(err, errDefinitive) {
 		log.WithDomain(inst.Domain).Warnf("%s refused: %s", it.Op, err)
 	} else if err != nil {
@@ -147,7 +163,7 @@ func (r *batchRun) applyPersonal(inst *instance.Instance, b *Batch, it *BatchIte
 	}
 	defer mu.Unlock()
 
-	resolver, err := NewScopeResolver(inst)
+	resolver, err := r.resolver(inst)
 	if err != nil {
 		return err
 	}
@@ -365,13 +381,18 @@ func inADrive(fs vfs.VFS, resolver *ScopeResolver, name string) (bool, error) {
 }
 
 // createIfNone creates the personal pointer of an ensure, unless the instance
-// holds one in the trash of a drive or in no known place, or the document was
-// removed after the ensure was read.
+// holds one (in no known place, or live in a drive it owns), or the document
+// was removed after the ensure was read.
 func (r *batchRun) createIfNone(inst *instance.Instance, resolver *ScopeResolver, b *Batch, it *BatchItem, slug string) error {
 	if removed, err := removedAfter(inst, b.Mime, it.DocExternalID, it.AsOf); err != nil || removed {
 		return err
 	}
 	if exists, err := resolver.HasPersonalPointer(b.Mime, it.DocExternalID); err != nil || exists {
+		return err
+	}
+	// The person owns the drives of the instance and sees their pointers: one
+	// she put there stands for her personal pointer.
+	if held, err := resolver.HoldsInADrive(b.Mime, it.DocExternalID); err != nil || held {
 		return err
 	}
 	// The manifest may have changed since the app was found for the batch.
@@ -422,6 +443,11 @@ func updatePointer(inst *instance.Instance, b *Batch, it *BatchItem, file *vfs.F
 	var err error
 	if trash {
 		markWrite(inst, b, file, identity)
+		if !file.Trashed {
+			// Dated like the other writes of the stack: when the service read it.
+			at := it.AsOf.UTC()
+			file.CozyMetadata.TrashedAt = &at
+		}
 		if file.Trashed {
 			file, err = vfs.RestoreFile(fs, file)
 		} else {
