@@ -25,7 +25,8 @@ var errUnsafeFolder = errors.New("cannot establish a private pointer folder")
 // EnsureFolder returns a candidate for a new personal pointer of the webapp
 // slug without an explicit destination, in the folder its manifest declares.
 // Each app has its own folder. This snapshot is not authorization to write:
-// the writer must recheck the binding and exposure under its own mutation guards.
+// a writer that does not check the binding and exposure again accepts that the
+// folder may change before its write.
 func EnsureFolder(inst *instance.Instance, slug string) (*vfs.DirDoc, error) {
 	mu := config.Lock().LongOperation(inst, "pointer-folder-"+slug)
 	if err := mu.Lock(); err != nil {
@@ -51,6 +52,14 @@ func EnsureFolder(inst *instance.Instance, slug string) (*vfs.DirDoc, error) {
 		return nil, errUnsafeFolder
 	} else if id != "" {
 		dir, err := privateFolder(inst, id)
+		if err == nil && dir != nil && !slices.Contains(dir.ReferencedBy, appReference(slug)) {
+			// A folder bound before the reference was added gets it.
+			updated := dir.Clone().(*vfs.DirDoc)
+			updated.AddReferencedBy(appReference(slug))
+			if err = inst.VFS().UpdateDirDoc(dir, updated); err == nil {
+				dir, err = privateFolder(inst, id)
+			}
+		}
 		if err != nil || dir != nil {
 			return dir, err
 		}
@@ -95,13 +104,16 @@ func EnsureFolder(inst *instance.Instance, slug string) (*vfs.DirDoc, error) {
 		if exposed[dir] {
 			continue
 		}
-		// Unlike vfs.MagicDirs, never adopt a directory or add a public reference.
+		// Unlike vfs.MagicDirs, never adopt a directory.
 		if exists, err := fs.DirChildExists(dir.DirID, dir.Name()); err != nil {
 			return nil, err
 		} else if exists {
 			continue
 		}
 		dir.CozyMetadata = vfs.NewCozyMetadata(inst.PageURL("/", nil))
+		// For Drive to show the folder of the app; the binding alone places
+		// the pointers, the stack never reads this reference.
+		dir.AddReferencedBy(appReference(slug))
 		if err = fs.CreateDir(dir); errors.Is(err, os.ErrExist) {
 			continue
 		} else if err == nil {
@@ -263,4 +275,9 @@ func exposedFolders(inst *instance.Instance, dirs []*vfs.DirDoc) (map[*vfs.DirDo
 		}
 	}
 	return exposed, nil
+}
+
+// appReference is the reference Drive reads to show the folder of an app.
+func appReference(slug string) couchdb.DocReference {
+	return couchdb.DocReference{Type: consts.Apps, ID: consts.Apps + "/" + slug}
 }

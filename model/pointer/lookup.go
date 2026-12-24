@@ -3,12 +3,15 @@ package pointer
 import (
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
+	"github.com/cozy/cozy-stack/model/sharing"
 	"github.com/cozy/cozy-stack/model/vfs"
 	"github.com/cozy/cozy-stack/pkg/consts"
 	"github.com/cozy/cozy-stack/pkg/couchdb"
 	"github.com/cozy/cozy-stack/pkg/couchdb/mango"
+	"github.com/cozy/cozy-stack/pkg/prefixer"
 )
 
 const lookupPageSize = 100
@@ -166,6 +169,104 @@ func (r *ScopeResolver) findByExternalID(mime, docExternalID, scope string, look
 	}
 }
 
+// HasPersonalPointer tells if the instance holds a pointer with the
+// server-owned identity of the document that may be the personal one: in the
+// personal space, wherever the person moved it, in the trash when it comes
+// from there, or anywhere its place is unknown. Only when there is none may a
+// new personal pointer be created.
+func (r *ScopeResolver) HasPersonalPointer(mime, docExternalID string) (bool, error) {
+	for after := ""; ; {
+		files, err := r.documentPage(mime, docExternalID, after, trustedDocumentLookup)
+		if err != nil {
+			return false, err
+		}
+		for _, file := range files {
+			if file.Type != consts.FileType || !matchesTrustedDocument(file, mime, docExternalID) {
+				continue
+			}
+			if place, err := r.placementOf(file); err != nil {
+				return false, err
+			} else if place != placeDrive {
+				return true, nil
+			}
+		}
+		if len(files) < lookupPageSize {
+			return false, nil
+		}
+		after = files[len(files)-1].ID()
+	}
+}
+
+type placement uint8
+
+const (
+	placePersonal placement = iota
+	placeDrive
+	placeUnknown
+)
+
+// placementOf tells if a pointer file is in the personal space, in a shared
+// drive the instance owns, or in no known place (a missing folder, a folder
+// of sharings received). A file in the trash is where it comes from.
+func (r *ScopeResolver) placementOf(file *vfs.FileDoc) (placement, error) {
+	if r.roots.IsFileDriveRoot(file.ID()) {
+		return placeDrive, nil
+	}
+	if file.Trashed || file.RestorePath != "" {
+		restorePath, err := r.restorePath(file)
+		if err != nil || restorePath == "" {
+			return placeUnknown, err
+		}
+		dir, err := r.inst.VFS().DirByPath(restorePath)
+		if errors.Is(err, os.ErrNotExist) {
+			return placeUnknown, nil
+		}
+		if err != nil {
+			return placeUnknown, err
+		}
+		return r.dirPlacement(dir.ID())
+	}
+	return r.dirPlacement(file.DirID)
+}
+
+// restorePath is the folder a file in the trash comes from: its own restore
+// path, or the one of the folder that went to the trash with it.
+func (r *ScopeResolver) restorePath(file *vfs.FileDoc) (string, error) {
+	if file.RestorePath != "" {
+		return file.RestorePath, nil
+	}
+	for id, depth := file.DirID, 0; depth < 256; depth++ {
+		dir, err := r.inst.VFS().DirByID(id)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if dir.RestorePath != "" {
+			return dir.RestorePath, nil
+		}
+		if dir.DirID == "" || dir.ID() == consts.TrashDirID {
+			return "", nil
+		}
+		id = dir.DirID
+	}
+	return "", nil
+}
+
+func (r *ScopeResolver) dirPlacement(dirID string) (placement, error) {
+	scope, err := r.dirScope(dirID)
+	switch {
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, sharing.ErrTrashedFile), errors.Is(err, sharing.ErrReservedSharingFolder):
+		return placeUnknown, nil
+	case err != nil:
+		return placeUnknown, err
+	case scope == ScopeDrive:
+		return placeDrive, nil
+	}
+	return placePersonal, nil
+}
+
 // A Mango bookmark can skip the next file if the last row was deleted.
 // Page by file ID within the document instead.
 func (r *ScopeResolver) documentPage(mime, docExternalID, after string, lookup documentLookup) ([]*vfs.FileDoc, error) {
@@ -184,17 +285,30 @@ func (r *ScopeResolver) documentPage(mime, docExternalID, after string, lookup d
 		Limit: lookupPageSize,
 	}
 	var files []*vfs.FileDoc
-	err := couchdb.FindDocs(r.inst, consts.Files, req, &files)
-	if couchdb.IsNoUsableIndexError(err) {
-		if err := couchdb.DefineIndex(r.inst, lookup.index); err != nil {
-			return nil, err
-		}
-		err = couchdb.FindDocs(r.inst, consts.Files, req, &files)
-		// CouchDB can acknowledge creation before Mango sees the index.
-		if couchdb.IsNoUsableIndexError(err) {
-			time.Sleep(100 * time.Millisecond)
-			err = couchdb.FindDocs(r.inst, consts.Files, req, &files)
-		}
-	}
+	err := findWithIndex(r.inst, lookup.index, req, &files)
 	return files, err
+}
+
+// findDocs is replaced by the tests.
+var findDocs = couchdb.FindDocs
+
+// findWithIndex finds the files, and defines the index when CouchDB has none
+// for the request. CouchDB can acknowledge the creation of an index before
+// Mango sees it (seen on 3.2): the request is tried again a few times, for
+// less than a second.
+func findWithIndex(db prefixer.Prefixer, index *mango.Index, req *couchdb.FindRequest, out interface{}) error {
+	err := findDocs(db, consts.Files, req, out)
+	if !couchdb.IsNoUsableIndexError(err) {
+		return err
+	}
+	if err := couchdb.DefineIndex(db, index); err != nil {
+		return err
+	}
+	for try := 0; ; try++ {
+		err = findDocs(db, consts.Files, req, out)
+		if !couchdb.IsNoUsableIndexError(err) || try == 3 {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond << try)
+	}
 }
