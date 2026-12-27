@@ -771,7 +771,9 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 			}
 			if creds.Bitwarden != nil {
 				if err := s.SaveBitwarden(inst, &s.Members[i+1], creds.Bitwarden); err != nil {
-					return nil, err
+					// The answer is saved: a CouchDB conflict sent as it is would
+					// make the recipient delete the client of this answer.
+					return nil, fmt.Errorf("%w: cannot save the bitwarden member: %v", ErrInternalServerError, err)
 				}
 			}
 			go s.Setup(inst, &s.Members[i+1])

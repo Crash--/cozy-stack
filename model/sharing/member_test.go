@@ -637,6 +637,21 @@ func TestProcessAnswerTwice(t *testing.T) {
 		require.Equal(t, before+n, countClients())
 	})
 
+	t.Run("bitwarden failure after the save", func(t *testing.T) {
+		s := newSharing()
+		s.Rules = []Rule{{Title: "org", DocType: consts.BitwardenOrganizations, Values: []string{"missing-org"}}}
+		require.NoError(t, couchdb.UpdateDoc(inst, s))
+		creds := answer("first")
+		creds.Bitwarden = &APIBitwarden{UserID: "bob"}
+
+		_, err := s.ProcessAnswer(inst, creds)
+
+		require.ErrorIs(t, err, ErrInternalServerError)
+		var couchErr *couchdb.Error
+		require.False(t, errors.As(err, &couchErr), "the recipient would take it for a refused answer")
+		checkKept(s, "first")
+	})
+
 	t.Run("member out of reach", func(t *testing.T) {
 		s := newSharing()
 		_, err := s.ProcessAnswer(inst, answer("first"))
