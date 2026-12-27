@@ -605,6 +605,38 @@ func TestProcessAnswerTwice(t *testing.T) {
 		require.Equal(t, "carol", find(s).Credentials[1].Client.ClientID)
 	})
 
+	t.Run("many members at once", func(t *testing.T) {
+		const n = 20
+		s := newSharing()
+		for k := 1; k < n; k++ {
+			s.Members = append(s.Members, Member{Status: MemberStatusPendingInvitation, Email: fmt.Sprintf("m%d@example.net", k), Instance: member.URL})
+			s.Credentials = append(s.Credentials, Credentials{State: fmt.Sprintf("state-%d", k), XorKey: MakeXorKey()})
+		}
+		require.NoError(t, couchdb.UpdateDoc(inst, s))
+
+		before := countClients()
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		for k := range errs {
+			loaded, creds := find(s), answer(fmt.Sprintf("m%d", k))
+			creds.State = loaded.Credentials[k].State
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[k] = loaded.ProcessAnswer(inst, creds)
+			}()
+		}
+		wg.Wait()
+
+		for k, err := range errs {
+			require.NoError(t, err, "member %d", k)
+		}
+		for _, m := range find(s).Members[1:] {
+			require.Equal(t, MemberStatusReady, m.Status)
+		}
+		require.Equal(t, before+n, countClients())
+	})
+
 	t.Run("member out of reach", func(t *testing.T) {
 		s := newSharing()
 		_, err := s.ProcessAnswer(inst, answer("first"))
@@ -1528,6 +1560,54 @@ func TestUpdateMemberStatusesKeepsAChangeMadeMeanwhile(t *testing.T) {
 			assert.Equal(t, tc.want, stored.Members[1].Status)
 		})
 	}
+}
+
+func TestUpdateMemberStatusesWaitsForTheAnswers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("an instance is required for this test: test skipped due to the use of --short flag")
+	}
+	config.UseTestFile(t)
+	testutils.NeedCouchdb(t)
+	inst := testutils.NewSetup(t, t.Name()).GetTestInstance()
+	s := &Sharing{
+		Owner:       true,
+		Members:     []Member{{Status: MemberStatusOwner}, {Status: MemberStatusMailNotSent, Email: "bob@example.net"}},
+		Credentials: []Credentials{{State: "state"}},
+	}
+	require.NoError(t, couchdb.CreateDoc(inst, s))
+	invited, err := FindSharing(inst, s.SID)
+	require.NoError(t, err)
+
+	unlock, err := s.lockAnswers(inst)
+	require.NoError(t, err)
+	release := sync.OnceFunc(unlock)
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		done <- invited.updateMemberStatusesWithRetry(inst, []string{"", MemberStatusPendingInvitation})
+	}()
+	// More writes than the save has retries, while the answers hold the lock.
+	// A conflict only means that the save did not wait, which is checked below.
+	for k := range 5 {
+		latest, err := FindSharing(inst, s.SID)
+		require.NoError(t, err)
+		latest.Description = fmt.Sprintf("answer %d", k)
+		if err := couchdb.UpdateDoc(inst, latest); !couchdb.IsConflictError(err) {
+			require.NoError(t, err)
+		}
+	}
+	// A save slower than this passes without the lock, never fails with it.
+	select {
+	case err := <-done:
+		require.Fail(t, "the statuses were saved without waiting for the answers", "error: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+
+	require.NoError(t, <-done)
+	found, err := FindSharing(inst, s.SID)
+	require.NoError(t, err)
+	require.Equal(t, MemberStatusPendingInvitation, found.Members[1].Status)
 }
 
 func TestSendInvitationsMailLimits(t *testing.T) {

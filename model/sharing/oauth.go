@@ -2,6 +2,7 @@ package sharing
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -634,6 +635,49 @@ func (s *Sharing) checkIssuedByMember(m *Member, creds *APICredentials) error {
 	return nil
 }
 
+// lockAnswers serializes, on the owner's side, the saves made while the members
+// of a drive accept all at once. The returned function releases the lock.
+func (s *Sharing) lockAnswers(inst *instance.Instance) (func(), error) {
+	mu := config.Lock().ReadWrite(inst, "sharings/"+s.SID+"/answer")
+	// Waits 20s at most with Redis, then lock.ErrTooManyRetries, a 503.
+	if err := mu.Lock(); err != nil {
+		return nil, err
+	}
+	return mu.Unlock, nil
+}
+
+// saveAnswer saves the member and the credentials of an answer. The other
+// writers of the sharing do not all take the lock, hence the retries.
+func (s *Sharing) saveAnswer(inst *instance.Instance, i int, loaded Credentials) error {
+	unlock, err := s.lockAnswers(inst)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	latest, err := FindSharing(inst, s.SID)
+	if err != nil {
+		return err
+	}
+	apply := func(latest *Sharing) bool {
+		// Another answer, or a revocation, has been saved meanwhile
+		if latest.Credentials[i].State != loaded.State ||
+			latest.Credentials[i].InboundClientID != loaded.InboundClientID {
+			return true
+		}
+		latest.Members[i+1] = s.Members[i+1]
+		latest.Credentials[i] = s.Credentials[i]
+		latest.Active = s.Active
+		return false
+	}
+	if !apply(latest) {
+		if err := updateSharingWithConflictRetry(inst, latest, 3, apply); err != nil {
+			return err
+		}
+	}
+	*s = *latest
+	return nil
+}
+
 // ProcessAnswer takes somes credentials and update the sharing with those.
 func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) (*APICredentials, error) {
 	if !s.Owner || len(s.Members) != len(s.Credentials)+1 {
@@ -707,26 +751,14 @@ func (s *Sharing) ProcessAnswer(inst *instance.Instance, creds *APICredentials) 
 			}
 
 			s.Active = true
-			if err := updateSharingWithConflictRetry(inst, s, 1, func(latest *Sharing) bool {
-				// Another answer, or a revocation, has been saved meanwhile
-				if latest.Credentials[i].State != c.State ||
-					latest.Credentials[i].InboundClientID != c.InboundClientID {
-					return true
-				}
-				latest.Members[i+1] = s.Members[i+1]
-				latest.Credentials[i] = s.Credentials[i]
-				latest.Active = s.Active
-				return false
-			}); err != nil {
-				return nil, err
-			}
-			if s.Credentials[i].InboundClientID != cli.ClientID {
+			err = s.saveAnswer(inst, i, c)
+			if err != nil || s.Credentials[i].InboundClientID != cli.ClientID {
 				refused := &Credentials{InboundClientID: cli.ClientID}
 				if err := DeleteOAuthClient(inst, &member, refused); err != nil {
 					inst.Logger().WithNamespace("sharing").
 						Warnf("Cannot delete the client of a refused answer: %s", err)
 				}
-				return nil, ErrAlreadyAccepted
+				return nil, cmp.Or(err, ErrAlreadyAccepted)
 			}
 			if creds.Bitwarden != nil {
 				if err := s.SaveBitwarden(inst, &s.Members[i+1], creds.Bitwarden); err != nil {
