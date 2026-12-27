@@ -10,9 +10,10 @@ import (
 
 // byInstance groups items in batch order. domainOf supplies the shared key for
 // aliases of one instance; it is called up to workers (at least one) at a time.
-// The key is for ordering only, not for authorization. If a resolver panics,
-// no grouping is returned: the failed lookup might share another item's key.
-func byInstance(items []BatchItem, domainOf func(string) string, workers int) ([][]*BatchItem, error) {
+// The key is for ordering only, not for authorization. If a resolver fails or
+// panics, no grouping is returned: the failed lookup might share another
+// item's key.
+func byInstance(items []BatchItem, domainOf func(string) (string, error), workers int) ([][]*BatchItem, error) {
 	keys := map[string]string{}
 	seen := map[string]bool{}
 	var mu sync.Mutex
@@ -31,7 +32,10 @@ func byInstance(items []BatchItem, domainOf func(string) string, workers int) ([
 					log.WithDomain(domain).Errorf("%s\n%s", err, debug.Stack())
 				}
 			}()
-			key := domainOf(domain)
+			key, err := domainOf(domain)
+			if err != nil {
+				return err
+			}
 			mu.Lock()
 			keys[domain] = key
 			mu.Unlock()

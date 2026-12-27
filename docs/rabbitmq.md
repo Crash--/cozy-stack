@@ -34,6 +34,9 @@ Key fields:
     - `bindings[]`: Routing keys to bind to the exchange.
     - `declare`: If true, declare the queue on startup.
     - `prefetch`: Per-consumer QoS prefetch.
+    - `workers`: Instances of a batch applied at once, read only on
+      `stack.drive.pointers` at startup (default 1, see
+      [Commands sent by the service](#commands-sent-by-the-service)).
     - `delivery_limit`: x-delivery-limit for quorum queues.
     - `declare_dlx`: If true, declare the Dead Letter Exchange (DLX) on startup.
     - `declare_dlq`: If true, declare the Dead Letter Queue (DLQ) on startup.
@@ -477,6 +480,13 @@ the drive commands and `drive.sharing.describe`.
   the titles of the documents, and Stack logs no title: bound the dead letter
   queue with a broker policy (`message-ttl`, `max-length`), as the queue
   settings of Stack carry no arguments.
+- Stack applies up to `workers` instances of a batch at once (a setting of
+  the `stack.drive.pointers` queue, 1 by default), and the items of one
+  instance one by one, in the order of the batch. In a load test with 8
+  workers, a document shared with 100 people got its 100 pointers in 7.5 s
+  instead of 16.8 s, and CouchDB used about 70 % more memory (850 MB to
+  1440 MB): raise it with CouchDB sized for that. Stack reads it when its
+  RabbitMQ service starts, so a change needs a restart.
 
 - `drive.pointer.batch`: `app`, `mime`, `folder` and `items`. Stack's parser
   accepts 1 to 200 items. Each item names an `instance`, an operation

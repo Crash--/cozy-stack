@@ -964,6 +964,11 @@ rabbitmq:
           dlq_name: stack.dead.letter.drive.pointers
           dl_routing_key: drive.pointers.dead
           prefetch: 8
+          # Instances of a batch applied at once (default 1). The items of an
+          # instance are applied one by one, in the order of the batch. More
+          # workers use more CouchDB memory (see docs/rabbitmq.md). Read when
+          # the RabbitMQ service starts: a change needs a restart.
+          # workers: 8
           delivery_limit: 5
           bindings:
             - drive.pointer.batch
